@@ -154,7 +154,7 @@ pub fn total_send_fees(
                 gas_key_send_pk_len(config, &action.public_key),
             )
             .total(),
-            Stake(_) => fees.fee(ActionCosts::stake).send_fee(sender_is_receiver),
+            Stake(_) | StakeV2(_) => fees.fee(ActionCosts::stake).send_fee(sender_is_receiver),
             AddKey(add_key_action) => permission_send_fees(
                 &add_key_action.access_key.permission,
                 fees,
@@ -383,6 +383,15 @@ pub fn exec_fee(
             )
         }
         Stake(_) => fees.fee(ActionCosts::stake).exec_fee(),
+        StakeV2(action) => {
+            let base = fees.fee(ActionCosts::stake).exec_fee();
+            if action.authorization.is_some() {
+                base.checked_add(fees.signature_verification_costs[SignatureKind::MlDsa65])
+                    .expect("stake and signature verification fees fit in ParameterCost")
+            } else {
+                base
+            }
+        }
         AddKey(add_key_action) => permission_exec_fees(
             &add_key_action.access_key.permission,
             config,

@@ -19,7 +19,8 @@ transaction-signature work. It is available from protocol version 87
 
 Scope of the integration: transaction signing, access keys, and the
 `ml_dsa_verify` host function. Validator keys, block/chunk signatures, and
-implicit-account derivation remain unchanged and are out of scope.
+implicit-account derivation are outside that transaction-signature integration.
+The nightly validator staking extension is described below.
 
 ## Key design decisions
 
@@ -193,9 +194,8 @@ Gas:
 
 ### 8. Out-of-scope (and why)
 
-- **Validator / staking keys** remain ed25519-only. `is_valid_staking_key`
-  (`core/crypto/src/key_conversion.rs`) returns false for any ML-DSA-65
-  variant.
+- **Consensus signing keys** remain Ed25519. The staking extension below
+  uses ML-DSA-65 to authorize the Ed25519 keys used by consensus.
 - **Implicit accounts** (NEAR-style and ETH-style) unchanged. PQ implicit
   accounts are a separate research item.
 - **Host functions / on-chain verification primitives**: out of scope for the
@@ -312,3 +312,31 @@ These do not block stabilization and are tracked as follow-up work:
     Not part of this feature, but the access-key hashing here has set the
     precedent (SHA3-256, domain-separated) that implicit-account derivation
     should probably follow.
+
+## Validator epoch keys
+
+The nightly `ValidatorEpochKeys` protocol feature adds the `StakeV2` action.
+An action with `authorization: None` uses classical staking. An action with
+an authorization registers or uses an ML-DSA-65 validator identity. This
+identity is separate from the account access key that submits the action.
+Once the identity is in the validator set, the validator must authorize
+renewals and explicit unstaking with that same identity. The identity is
+associated with validator membership. An account can register again after it
+leaves both the current and next validator sets.
+
+For an action submitted during epoch T, obtain the chain ID, the validator
+account ID, and the ID of epoch T+1. Generate a fresh VRF-compatible Ed25519
+key and use the identity key to sign the digest returned by
+`EpochKeyAuthorization::signing_hash`, including the proposed stake. The
+closing block of T defines the ID of T+2, so the authorization uses the
+already available T+1 ID and is valid for selection of T+2. Submit early
+enough for the stake proposal to reach the chain before selection. A
+transaction landing near the boundary may miss that selection.
+
+Epoch selection verifies the authorization and commits the selected Ed25519
+key and identity hash. Operators use the existing validator-key reload to
+activate the Ed25519 secret at the boundary. The ML-DSA secret can stay
+offline. A validator without a valid renewal leaves the producer and
+validator sets. If too many validators fail to renew, the network can stall
+at the epoch boundary because the legacy fallback would extend expired
+keys. Blocks, chunks, and finality continue to rely on Ed25519.

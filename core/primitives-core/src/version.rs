@@ -66,6 +66,7 @@ pub enum ProtocolFeature {
     ///   verification, instead of on the signer shard, so it counts against the
     ///   right `compute_limit`.
     FixMlDsaCostCharging,
+    ValidatorEpochKeys,
     /// Calls to an account whose global contract was never deployed fail with
     /// `CodeDoesNotExist`. Previously chunk validators rejected such a state
     /// witness as incomplete, which stalled the shard.
@@ -193,6 +194,7 @@ impl ProtocolFeature {
             ProtocolFeature::FixMlDsaCostCharging => 157,
             ProtocolFeature::ReceiptPromiseInputSizeLimit => 157,
             ProtocolFeature::ContractCompilationStatus => 158,
+            ProtocolFeature::ValidatorEpochKeys => 160,
             // Spice is setup to include nightly, but not be part of it for now so that features
             // that are released before spice can be tested properly.
             ProtocolFeature::Spice => 180,
@@ -240,7 +242,7 @@ pub fn assert_supported_protocol_version(current_protocol_version: ProtocolVersi
 const STABLE_PROTOCOL_VERSION: ProtocolVersion = 89;
 
 // On nightly, pick big enough version to support all features.
-const NIGHTLY_PROTOCOL_VERSION: ProtocolVersion = 159;
+const NIGHTLY_PROTOCOL_VERSION: ProtocolVersion = 160;
 
 // TODO(spice): Once spice is mature and close to release make it part of nightly - at the point in
 // time cargo feature for spice should be removed as well.

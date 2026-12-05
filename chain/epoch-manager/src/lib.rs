@@ -421,6 +421,26 @@ impl EpochInfoProvider for EpochManagerHandle {
         Ok(epoch_info.get_validator_id(account_id).map(|id| epoch_info.validator_stake(*id)))
     }
 
+    fn next_epoch_validator(
+        &self,
+        prev_block_hash: &CryptoHash,
+        epoch_id: &EpochId,
+        account_id: &AccountId,
+    ) -> Result<(EpochId, Option<ValidatorStake>), EpochError> {
+        let epoch_manager = self.read();
+        let next_epoch_id = epoch_manager.get_next_epoch_id_from_prev_block(prev_block_hash)?;
+        let validator =
+            epoch_manager.get_epoch_info(&next_epoch_id)?.get_validator_by_account(account_id);
+        let validator = match validator {
+            Some(validator) => Some(validator),
+            None => epoch_manager
+                .get_epoch_info(epoch_id)?
+                .get_validator_by_account(account_id)
+                .filter(|validator| validator.staking_key_hash().is_some()),
+        };
+        Ok((next_epoch_id, validator))
+    }
+
     fn validator_total_stake(&self, epoch_id: &EpochId) -> Result<Balance, EpochError> {
         let epoch_manager = self.read();
         let epoch_info = epoch_manager.get_epoch_info(epoch_id)?;
@@ -897,7 +917,25 @@ impl EpochManager {
         }
 
         // Kickout unstaked validators.
+        let use_epoch_keys =
+            ProtocolFeature::ValidatorEpochKeys.enabled(epoch_info.protocol_version());
         for (account_id, proposal) in aggregator.all_proposals() {
+            if use_epoch_keys {
+                let previous = next_epoch_info.get_validator_by_account(account_id).or_else(|| {
+                    epoch_info
+                        .get_validator_by_account(account_id)
+                        .filter(|validator| validator.staking_key_hash().is_some())
+                });
+                if !proposal.valid_epoch_key(
+                    self.config.chain_id(),
+                    &next_epoch_id,
+                    previous.as_ref(),
+                ) {
+                    continue;
+                }
+            } else if proposal.staking_key_hash().is_some() {
+                continue;
+            }
             if proposal.stake().is_zero()
                 && !next_epoch_info
                     .stake_change()
@@ -907,7 +945,9 @@ impl EpochManager {
             {
                 validator_kickout.insert(account_id.clone(), ValidatorKickoutReason::Unstaked);
             }
-            proposals.push(proposal.clone());
+            let mut proposal = proposal.clone();
+            proposal.clear_authorization();
+            proposals.push(proposal);
         }
 
         // The id of epoch T+1 is the hash of the last block of epoch T-1.
@@ -1171,6 +1211,11 @@ impl EpochManager {
         let strategy = AssignmentStrategy::select(&next_shard_layout, &next_next_shard_layout);
         RESHARDING_ASSIGNMENT_STRATEGY.with_label_values(&[strategy.metrics_label()]).inc();
 
+        // The legacy fallback may copy the previous epoch's producer set. A validator
+        // with an expiring key can never retain that key through this fallback.
+        let has_expiring_keys = next_epoch_info
+            .validators_iter()
+            .any(|validator| validator.staking_key_hash().is_some());
         let next_next_epoch_info = match proposals_to_epoch_info(
             &next_next_epoch_config,
             rng_seed,
@@ -1185,13 +1230,15 @@ impl EpochManager {
             last_resharding,
         ) {
             Ok(next_next_epoch_info) => next_next_epoch_info,
-            Err(EpochError::ThresholdError { stake_sum, num_seats }) => {
+            Err(EpochError::ThresholdError { stake_sum, num_seats }) if !has_expiring_keys => {
                 tracing::warn!(target: "epoch_manager", %stake_sum, %num_seats, "not enough stake for required number of seats (all validators tried to unstake?)");
                 let mut epoch_info = EpochInfo::clone(&next_epoch_info);
                 *epoch_info.epoch_height_mut() += 1;
                 epoch_info
             }
-            Err(EpochError::NotEnoughValidators { num_validators, num_shards }) => {
+            Err(EpochError::NotEnoughValidators { num_validators, num_shards })
+                if !has_expiring_keys =>
+            {
                 tracing::warn!(target: "epoch_manager", %num_validators, %num_shards, "not enough validators for required number of shards (all validators tried to unstake?)");
                 let mut epoch_info = EpochInfo::clone(&next_epoch_info);
                 *epoch_info.epoch_height_mut() += 1;

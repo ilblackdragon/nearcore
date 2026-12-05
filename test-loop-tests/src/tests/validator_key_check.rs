@@ -91,3 +91,101 @@ fn test_validator_key_mismatch_after_on_chain_rotation() {
     env.node_runner(2).run_until_new_epoch();
     env.node_runner(2).run_until_new_epoch();
 }
+
+#[test]
+#[cfg_attr(not(feature = "nightly"), ignore)]
+#[cfg_attr(feature = "protocol_feature_spice", ignore)]
+fn test_ml_dsa_epoch_key_is_used_for_blocks_and_chunks() {
+    use near_crypto::SecretKey;
+    use near_primitives::action::{EpochKeyAuthorization, StakeV2Action};
+    use near_primitives::version::ProtocolFeature;
+
+    init_test_logger();
+
+    let accounts = create_validator_ids(3);
+    let rotating = &accounts[2];
+    let ed25519 = Arc::new(InMemoryValidatorSigner::from_seed(
+        rotating.clone(),
+        KeyType::ED25519,
+        "epoch_key",
+    ));
+    let identity = SecretKey::from_random(KeyType::MLDSA65);
+    let validators = accounts[..2]
+        .iter()
+        .map(|account| AccountInfo {
+            account_id: account.clone(),
+            public_key: create_test_signer(account.as_str()).public_key(),
+            amount: TESTING_INIT_STAKE,
+        })
+        .collect();
+    let mut env = TestLoopBuilder::new()
+        .validators_spec(ValidatorsSpec::raw(validators, 3, 3, 3))
+        .add_non_validator_client(rotating)
+        .add_user_account(rotating, TESTING_INIT_BALANCE)
+        .epoch_length(20)
+        .protocol_version(ProtocolFeature::ValidatorEpochKeys.protocol_version())
+        .build();
+    env.node_mut(2).client_actor().client.validator_signer.update(Some(Arc::clone(&ed25519)));
+
+    let node = env.node(0);
+    let epoch_manager = node.client().epoch_manager.clone();
+    let next_epoch_id = node.head().next_epoch_id;
+    let public_key = ed25519.public_key();
+    let chain_id = &node.client().config.chain_id;
+    let digest = EpochKeyAuthorization::signing_hash(
+        chain_id,
+        rotating,
+        &next_epoch_id,
+        &public_key,
+        TESTING_INIT_STAKE,
+    );
+    let tx = node.tx_from_actions(
+        rotating,
+        rotating,
+        vec![Action::StakeV2(Box::new(StakeV2Action {
+            stake: TESTING_INIT_STAKE,
+            public_key: public_key.clone(),
+            authorization: Some(EpochKeyAuthorization {
+                staking_key: identity.public_key(),
+                next_epoch_id,
+                signature: identity.sign(digest.as_ref()),
+            }),
+        }))],
+    );
+    env.node_runner(0).run_tx(tx, Duration::seconds(5));
+    env.node_runner(0).run_until_new_epoch();
+    assert_eq!(env.node(0).head().epoch_id, next_epoch_id);
+    let target = env.node(0).head().next_epoch_id;
+    let validator = epoch_manager.get_validator_by_account_id(&target, rotating).unwrap();
+    assert_eq!(validator.public_key(), &public_key);
+    assert!(validator.staking_key_hash().is_some());
+    assert!(validator.authorization().is_none());
+
+    let mut signed_block = false;
+    let mut signed_chunk = false;
+    env.node_runner(0).run_until(
+        |node| {
+            let block = node.head_block();
+            let header = block.header();
+            if header.epoch_id() != &target {
+                return false;
+            }
+            signed_block |= epoch_manager
+                .get_block_producer_info(&target, header.height())
+                .is_ok_and(|producer| producer.account_id() == rotating)
+                && header.verify_block_producer(&public_key);
+            signed_chunk |= block.chunks().iter_raw().any(|chunk| {
+                chunk.height_included() == header.height()
+                    && epoch_manager
+                        .get_chunk_producer_info_from_prev_block(
+                            chunk.prev_block_hash(),
+                            chunk.shard_id(),
+                        )
+                        .is_ok_and(|producer| producer.account_id() == rotating)
+                    && chunk.signature().verify(chunk.chunk_hash().as_ref(), &public_key)
+            });
+            signed_block && signed_chunk
+        },
+        Duration::seconds(100),
+    );
+}

@@ -1,5 +1,7 @@
 use self::chunk_extra::ChunkExtra;
+use self::validator_stake::ValidatorStake;
 use crate::account::{AccessKey, Account};
+use crate::action::EpochKeyAuthorization;
 use crate::errors::EpochError;
 use crate::hash::CryptoHash;
 use crate::merkle::merklize;
@@ -586,7 +588,10 @@ pub struct ApprovalStake {
 
 pub mod validator_stake {
     pub use super::ValidatorStakeV1;
-    use crate::types::ApprovalStake;
+    pub use super::ValidatorStakeV2;
+    use crate::action::EpochKeyAuthorization;
+    use crate::hash::CryptoHash;
+    use crate::types::{ApprovalStake, EpochId};
     use borsh::{BorshDeserialize, BorshSerialize};
     use near_crypto::{KeyType, PublicKey};
     use near_primitives_core::types::{AccountId, Balance};
@@ -599,6 +604,7 @@ pub mod validator_stake {
     #[repr(u8)]
     pub enum ValidatorStake {
         V1(ValidatorStakeV1) = 0,
+        V2(ValidatorStakeV2) = 1,
         // Warning: if you're adding a new version, make sure that the borsh encoding of
         // any `ValidatorStake` cannot be equal to the borsh encoding of any `ValidatorStakeV1`.
         // See `EpochSyncProofEpochData::use_versioned_bp_hash_format` for an explanation.
@@ -675,9 +681,75 @@ pub mod validator_stake {
             Self::new_v1(account_id, PublicKey::empty(KeyType::ED25519), Balance::ZERO)
         }
 
+        pub fn new_with_authorization(
+            account_id: AccountId,
+            public_key: PublicKey,
+            stake: Balance,
+            authorization: EpochKeyAuthorization,
+        ) -> Self {
+            Self::V2(ValidatorStakeV2 {
+                account_id,
+                public_key,
+                stake,
+                staking_key_hash: authorization.identity(),
+                authorization: Some(Box::new(authorization)),
+            })
+        }
+
+        pub fn staking_key_hash(&self) -> Option<CryptoHash> {
+            match self {
+                Self::V1(_) => None,
+                Self::V2(v2) => Some(v2.staking_key_hash),
+            }
+        }
+
+        pub fn authorization(&self) -> Option<&EpochKeyAuthorization> {
+            match self {
+                Self::V1(_) => None,
+                Self::V2(v2) => v2.authorization.as_deref(),
+            }
+        }
+
+        /// Check a proposal before it can replace a validator's epoch key.
+        pub fn valid_epoch_key(
+            &self,
+            chain_id: &str,
+            next_epoch_id: &EpochId,
+            previous: Option<&Self>,
+        ) -> bool {
+            let previous_identity = previous.and_then(Self::staking_key_hash);
+            let Some(authorization) = self.authorization() else {
+                return self.staking_key_hash().is_none() && previous_identity.is_none();
+            };
+            let identity = authorization.identity();
+            &authorization.next_epoch_id == next_epoch_id
+                && self.staking_key_hash() == Some(identity)
+                && previous_identity.is_none_or(|previous| previous == identity)
+                && (self.stake().is_zero()
+                    || previous.is_none_or(|previous| previous.public_key() != self.public_key()))
+                && near_crypto::key_conversion::is_valid_staking_key(self.public_key())
+                && authorization.verify(
+                    chain_id,
+                    self.account_id(),
+                    self.public_key(),
+                    self.stake(),
+                )
+        }
+
+        pub fn clear_authorization(&mut self) {
+            if let Self::V2(v2) = self {
+                v2.authorization = None;
+            }
+        }
+
         pub fn into_v1(self) -> ValidatorStakeV1 {
             match self {
                 Self::V1(v1) => v1,
+                Self::V2(v2) => ValidatorStakeV1 {
+                    account_id: v2.account_id,
+                    public_key: v2.public_key,
+                    stake: v2.stake,
+                },
             }
         }
 
@@ -685,6 +757,7 @@ pub mod validator_stake {
         pub fn account_and_stake(self) -> (AccountId, Balance) {
             match self {
                 Self::V1(v1) => (v1.account_id, v1.stake),
+                Self::V2(v2) => (v2.account_id, v2.stake),
             }
         }
 
@@ -692,6 +765,7 @@ pub mod validator_stake {
         pub fn destructure(self) -> (AccountId, PublicKey, Balance) {
             match self {
                 Self::V1(v1) => (v1.account_id, v1.public_key, v1.stake),
+                Self::V2(v2) => (v2.account_id, v2.public_key, v2.stake),
             }
         }
 
@@ -699,6 +773,7 @@ pub mod validator_stake {
         pub fn take_account_id(self) -> AccountId {
             match self {
                 Self::V1(v1) => v1.account_id,
+                Self::V2(v2) => v2.account_id,
             }
         }
 
@@ -706,6 +781,7 @@ pub mod validator_stake {
         pub fn account_id(&self) -> &AccountId {
             match self {
                 Self::V1(v1) => &v1.account_id,
+                Self::V2(v2) => &v2.account_id,
             }
         }
 
@@ -713,6 +789,7 @@ pub mod validator_stake {
         pub fn take_public_key(self) -> PublicKey {
             match self {
                 Self::V1(v1) => v1.public_key,
+                Self::V2(v2) => v2.public_key,
             }
         }
 
@@ -720,6 +797,7 @@ pub mod validator_stake {
         pub fn public_key(&self) -> &PublicKey {
             match self {
                 Self::V1(v1) => &v1.public_key,
+                Self::V2(v2) => &v2.public_key,
             }
         }
 
@@ -727,6 +805,7 @@ pub mod validator_stake {
         pub fn stake(&self) -> Balance {
             match self {
                 Self::V1(v1) => v1.stake,
+                Self::V2(v2) => v2.stake,
             }
         }
 
@@ -734,6 +813,7 @@ pub mod validator_stake {
         pub fn stake_mut(&mut self) -> &mut Balance {
             match self {
                 Self::V1(v1) => &mut v1.stake,
+                Self::V2(v2) => &mut v2.stake,
             }
         }
 
@@ -801,6 +881,28 @@ pub struct ValidatorStakeV1 {
     pub public_key: PublicKey,
     /// Stake / weight of the validator.
     pub stake: Balance,
+}
+
+/// Validator identity and the key selected for consensus.
+#[derive(
+    BorshSerialize,
+    BorshDeserialize,
+    serde::Serialize,
+    serde::Deserialize,
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    ProtocolSchema,
+)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+pub struct ValidatorStakeV2 {
+    pub account_id: AccountId,
+    pub public_key: PublicKey,
+    pub stake: Balance,
+    pub staking_key_hash: CryptoHash,
+    /// Included in proposals, then removed from the selected epoch set.
+    pub authorization: Option<Box<EpochKeyAuthorization>>,
 }
 
 pub mod chunk_extra {
@@ -1299,6 +1401,14 @@ pub trait EpochInfoProvider: Send + Sync {
         epoch_id: &EpochId,
         account_id: &AccountId,
     ) -> Result<Option<Balance>, EpochError>;
+
+    /// The next epoch and validator record relative to the block being applied.
+    fn next_epoch_validator(
+        &self,
+        prev_block_hash: &CryptoHash,
+        epoch_id: &EpochId,
+        account_id: &AccountId,
+    ) -> Result<(EpochId, Option<ValidatorStake>), EpochError>;
 
     /// Get the total stake of the given epoch.
     fn validator_total_stake(&self, epoch_id: &EpochId) -> Result<Balance, EpochError>;

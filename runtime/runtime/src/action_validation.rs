@@ -190,6 +190,24 @@ fn validate_action_with_mode(
         }
         Action::Transfer(_) => validate_transfer_action(receiver, current_protocol_version, mode),
         Action::Stake(a) => validate_stake_action(a),
+        Action::StakeV2(a) => {
+            require_protocol_feature(
+                ProtocolFeature::ValidatorEpochKeys,
+                "StakeV2",
+                current_protocol_version,
+            )?;
+            if a.authorization.as_ref().is_some_and(|authorization| {
+                !authorization.staking_key.key_type().is_post_quantum()
+            }) {
+                return Err(ActionsValidationError::InvalidStakingIdentityKey);
+            }
+            if !is_valid_staking_key(&a.public_key) {
+                return Err(ActionsValidationError::UnsuitableStakingKey {
+                    public_key: Box::new(a.public_key.clone()),
+                });
+            }
+            Ok(())
+        }
         Action::AddKey(a) => validate_add_key_action(limit_config, a),
         Action::DeleteKey(_) => Ok(()),
         Action::DeleteAccount(a) => validate_delete_action(a),
@@ -995,6 +1013,42 @@ mod tests {
             PROTOCOL_VERSION,
         )
         .expect("valid action");
+    }
+
+    #[test]
+    fn test_validate_stake_v2_protocol_gate_and_legacy_mode() {
+        use near_primitives::action::{EpochKeyAuthorization, StakeV2Action};
+        use near_primitives::types::EpochId;
+
+        let receiver = "alice.near".parse().unwrap();
+        let version = ProtocolFeature::ValidatorEpochKeys.protocol_version();
+        let public_key = "ed25519:KuTCtARNzxZQ3YvXDeLjx83FDqxv2SdQTSbiq876zR7".parse().unwrap();
+        let mut action =
+            StakeV2Action { stake: Balance::from_near(1), public_key, authorization: None };
+        let validate = |action: StakeV2Action, version| {
+            validate_action(
+                &test_limit_config(),
+                &Action::StakeV2(Box::new(action)),
+                &receiver,
+                version,
+            )
+        };
+        assert!(matches!(
+            validate(action.clone(), version - 1),
+            Err(ActionsValidationError::UnsupportedProtocolFeature { .. })
+        ));
+        assert!(validate(action.clone(), version).is_ok());
+
+        let classical = near_crypto::SecretKey::from_random(KeyType::ED25519);
+        action.authorization = Some(EpochKeyAuthorization {
+            staking_key: classical.public_key(),
+            next_epoch_id: EpochId::default(),
+            signature: classical.sign(b"invalid"),
+        });
+        assert_eq!(
+            validate(action, version),
+            Err(ActionsValidationError::InvalidStakingIdentityKey)
+        );
     }
 
     #[test]

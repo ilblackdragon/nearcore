@@ -25,13 +25,13 @@ use near_primitives::receipt::{
     Receipt, ReceiptEnum, ReceiptV0, VersionedActionReceipt, VersionedReceiptEnum,
 };
 use near_primitives::transaction::{
-    Action, DeleteAccountAction, DeployContractAction, StakeAction, TransactionNonce,
+    Action, DeleteAccountAction, DeployContractAction, TransactionNonce,
 };
 use near_primitives::types::validator_stake::ValidatorStake;
 use near_primitives::types::{
     AccountId, Balance, BlockHeight, EpochInfoProvider, NonceIndex, StorageUsage,
 };
-use near_primitives::version::ProtocolVersion;
+use near_primitives::version::{ProtocolFeature, ProtocolVersion};
 use near_primitives_core::account::id::AccountType;
 use near_store::{
     StorageError, TrieUpdate, compute_gas_key_balance_sum, get_access_key, get_gas_key_nonce,
@@ -59,26 +59,43 @@ pub(crate) fn action_stake(
     account: &mut Account,
     result: &mut ActionResult,
     account_id: &AccountId,
-    stake: &StakeAction,
-    last_block_hash: &CryptoHash,
+    proposal: ValidatorStake,
+    apply_state: &ApplyState,
     epoch_info_provider: &dyn EpochInfoProvider,
 ) -> Result<(), RuntimeError> {
-    let increment = stake.stake.saturating_sub(account.locked());
+    let stake = proposal.stake();
+    if ProtocolFeature::ValidatorEpochKeys.enabled(apply_state.current_protocol_version) {
+        let (next_epoch_id, previous) = epoch_info_provider.next_epoch_validator(
+            &apply_state.prev_block.hash,
+            &apply_state.epoch_id,
+            account_id,
+        )?;
+        if !proposal.valid_epoch_key(
+            &epoch_info_provider.chain_id(),
+            &next_epoch_id,
+            previous.as_ref(),
+        ) {
+            result.result = Err(ActionErrorKind::InvalidValidatorEpochKey.into());
+            return Ok(());
+        }
+    }
+
+    let increment = stake.saturating_sub(account.locked());
 
     if let Some(new_balance) = account.amount().checked_sub(increment) {
-        if account.locked().is_zero() && stake.stake.is_zero() {
+        if account.locked().is_zero() && stake.is_zero() {
             // if the account hasn't staked, it cannot unstake
             result.result =
                 Err(ActionErrorKind::TriesToUnstake { account_id: account_id.clone() }.into());
             return Ok(());
         }
 
-        if stake.stake > Balance::ZERO {
-            let minimum_stake = epoch_info_provider.minimum_stake(last_block_hash)?;
-            if stake.stake < minimum_stake {
+        if stake > Balance::ZERO {
+            let minimum_stake = epoch_info_provider.minimum_stake(&apply_state.prev_block.hash)?;
+            if stake < minimum_stake {
                 result.result = Err(ActionErrorKind::InsufficientStake {
                     account_id: account_id.clone(),
-                    stake: stake.stake,
+                    stake,
                     minimum_stake,
                 }
                 .into());
@@ -86,20 +103,16 @@ pub(crate) fn action_stake(
             }
         }
 
-        result.validator_proposals.push(ValidatorStake::new(
-            account_id.clone(),
-            stake.public_key.clone(),
-            stake.stake,
-        ));
-        if stake.stake > account.locked() {
+        result.validator_proposals.push(proposal);
+        if stake > account.locked() {
             // We've checked above `account.amount >= increment`
             account.set_amount(new_balance);
-            account.set_locked(stake.stake).or_inconsistent_state(account_id)?;
+            account.set_locked(stake).or_inconsistent_state(account_id)?;
         }
     } else {
         result.result = Err(ActionErrorKind::TriesToStake {
             account_id: account_id.clone(),
-            stake: stake.stake,
+            stake,
             locked: account.locked(),
             balance: account.amount(),
         }
@@ -745,6 +758,7 @@ pub(crate) fn check_actor_permissions(
     match action {
         Action::DeployContract(_)
         | Action::Stake(_)
+        | Action::StakeV2(_)
         | Action::AddKey(_)
         | Action::DeleteKey(_)
         | Action::DeployGlobalContract(_)
@@ -846,6 +860,7 @@ pub(crate) fn check_account_existence(
         Action::DeployContract(_)
         | Action::FunctionCall(_)
         | Action::Stake(_)
+        | Action::StakeV2(_)
         | Action::AddKey(_)
         | Action::DeleteKey(_)
         | Action::DeleteAccount(_)
@@ -935,7 +950,7 @@ mod tests {
     };
     use near_primitives::action::{
         AddKeyAction, DeleteKeyAction, DeployGlobalContractAction, GlobalContractDeployMode,
-        GlobalContractIdentifier, TransferToGasKeyAction, UniversalStateInitAction,
+        GlobalContractIdentifier, StakeAction, TransferToGasKeyAction, UniversalStateInitAction,
         UseGlobalContractAction, WithdrawFromGasKeyAction,
     };
     use near_primitives::apply::ApplyChunkReason;

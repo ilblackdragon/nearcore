@@ -13,6 +13,7 @@ use crate::action::{
     GlobalContractIdentifier, TransferToGasKeyAction, UniversalStateInitAction,
     UseGlobalContractAction, WithdrawFromGasKeyAction,
 };
+use crate::action::{EpochKeyAuthorization, StakeV2Action};
 use crate::bandwidth_scheduler::BandwidthRequests;
 use crate::block::{Block, BlockHeader, Tip};
 use crate::block_header::{BlockHeaderInnerLite, BlockHeaderInnerLiteV2};
@@ -1565,6 +1566,11 @@ pub enum ActionView {
         state_init: RawStateInit,
         deposit: Balance,
     } = 17,
+    StakeV2 {
+        stake: Balance,
+        public_key: PublicKey,
+        authorization: Option<EpochKeyAuthorization>,
+    } = 18,
 }
 
 impl ActionView {
@@ -1590,6 +1596,7 @@ impl ActionView {
             ActionView::CreateAccount
             | ActionView::DeployContract { .. }
             | ActionView::Stake { .. }
+            | ActionView::StakeV2 { .. }
             | ActionView::AddKey { .. }
             | ActionView::DeleteKey { .. }
             | ActionView::DeleteAccount { .. }
@@ -1626,6 +1633,11 @@ impl From<Action> for ActionView {
             Action::Stake(action) => {
                 ActionView::Stake { stake: action.stake, public_key: action.public_key }
             }
+            Action::StakeV2(action) => ActionView::StakeV2 {
+                stake: action.stake,
+                public_key: action.public_key,
+                authorization: action.authorization,
+            },
             Action::AddKey(action) => ActionView::AddKey {
                 public_key: action.public_key,
                 access_key: action.access_key.into(),
@@ -1697,6 +1709,9 @@ impl TryFrom<ActionView> for Action {
                 Action::function_call_with_deposit(method_name, args, gas, deposit)
             }
             ActionView::Transfer { deposit } => Action::Transfer(TransferAction { deposit }),
+            ActionView::StakeV2 { stake, public_key, authorization } => {
+                Action::StakeV2(Box::new(StakeV2Action { stake, public_key, authorization }))
+            }
             ActionView::Stake { stake, public_key } => {
                 Action::Stake(Box::new(StakeAction { stake, public_key }))
             }
@@ -2546,6 +2561,7 @@ pub struct FinalExecutionOutcomeWithReceiptView {
 
 pub mod validator_stake_view {
     pub use super::ValidatorStakeViewV1;
+    use crate::types::ValidatorStakeV2;
     use crate::types::validator_stake::ValidatorStake;
     use borsh::{BorshDeserialize, BorshSerialize};
     use near_primitives_core::types::AccountId;
@@ -2558,6 +2574,7 @@ pub mod validator_stake_view {
     #[serde(tag = "validator_stake_struct_version")]
     pub enum ValidatorStakeView {
         V1(ValidatorStakeViewV1),
+        V2(ValidatorStakeV2),
     }
 
     impl ValidatorStakeView {
@@ -2569,6 +2586,7 @@ pub mod validator_stake_view {
         pub fn take_account_id(self) -> AccountId {
             match self {
                 Self::V1(v1) => v1.account_id,
+                Self::V2(v2) => v2.account_id,
             }
         }
 
@@ -2576,6 +2594,7 @@ pub mod validator_stake_view {
         pub fn account_id(&self) -> &AccountId {
             match self {
                 Self::V1(v1) => &v1.account_id,
+                Self::V2(v2) => &v2.account_id,
             }
         }
     }
@@ -2583,6 +2602,7 @@ pub mod validator_stake_view {
     impl From<ValidatorStake> for ValidatorStakeView {
         fn from(stake: ValidatorStake) -> Self {
             match stake {
+                ValidatorStake::V2(v2) => Self::V2(v2),
                 ValidatorStake::V1(v1) => Self::V1(ValidatorStakeViewV1 {
                     account_id: v1.account_id,
                     public_key: v1.public_key,
@@ -2595,6 +2615,7 @@ pub mod validator_stake_view {
     impl From<ValidatorStakeView> for ValidatorStake {
         fn from(view: ValidatorStakeView) -> Self {
             match view {
+                ValidatorStakeView::V2(v2) => Self::V2(v2),
                 ValidatorStakeView::V1(v1) => Self::new_v1(v1.account_id, v1.public_key, v1.stake),
             }
         }
