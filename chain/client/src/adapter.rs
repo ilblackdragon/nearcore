@@ -15,6 +15,7 @@ pub fn client_sender_for_network(
     ClientSenderForNetwork {
         block: client_addr.clone().into_async_sender(),
         block_headers: client_addr.clone().into_async_sender(),
+        validator_epoch_key: client_addr.clone().into_async_sender(),
         block_approval: client_addr.clone().into_async_sender(),
         block_headers_request: view_client_addr.clone().into_async_sender(),
         block_request: view_client_addr.clone().into_async_sender(),

@@ -1252,6 +1252,7 @@ impl TestBlockBuilder {
             None,
             None,
             spice_info,
+            vec![],
         );
         if let Some(ts) = self.timestamp_nanos {
             block.mut_header().set_timestamp(ts);
@@ -1397,6 +1398,15 @@ impl EpochInfoProvider for MockEpochInfoProvider {
         account_id: &AccountId,
     ) -> Result<Option<Balance>, EpochError> {
         Ok(self.validators.get(account_id).cloned())
+    }
+
+    fn next_epoch_validator(
+        &self,
+        _prev_block_hash: &CryptoHash,
+        _epoch_id: &EpochId,
+        _account_id: &AccountId,
+    ) -> Result<(EpochId, Option<ValidatorStake>), EpochError> {
+        Ok((EpochId::default(), None))
     }
 
     fn validator_total_stake(&self, _epoch_id: &EpochId) -> Result<Balance, EpochError> {

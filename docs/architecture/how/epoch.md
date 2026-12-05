@@ -61,6 +61,10 @@ have to download the state of shards etc).
 For more info on how we pick validators please look at
 [nomicon](https://nomicon.io/Economics/Economics.html#validator-selection).
 
+A validator enrolled with an ML-DSA identity must commit its Ed25519 key
+during T to be eligible for T+2. Stake updates and key commitments are
+tracked independently on each fork. See [validator epoch keys](post_quantum_signatures.md#validator-epoch-keys).
+
 ## Epoch and Sharding
 
 Sharding changes happen only on epoch boundary - that’s why many of the requests

@@ -898,7 +898,7 @@ impl Runtime {
                     &mut result,
                     account_id,
                     stake,
-                    &apply_state.prev_block.hash,
+                    apply_state,
                     epoch_info_provider,
                 )?;
             }

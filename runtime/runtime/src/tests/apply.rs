@@ -66,6 +66,7 @@ use near_primitives::transaction::{
     SignedTransaction, TransactionEnvelope, TransactionNonce, TransferAction,
 };
 use near_primitives::trie_key::{GlobalContractCodeIdentifier, TrieKey};
+use near_primitives::types::validator_stake::ValidatorStake;
 use near_primitives::types::{
     AccountId, Balance, BlockHeight, Compute, EpochId, EpochInfoProvider, Gas, MerkleHash, Nonce,
     NonceIndex, ShardId, StateChangeCause,
@@ -5475,6 +5476,15 @@ fn apply_call_to_missing_global_contract_for_account(
             account_id: &AccountId,
         ) -> Result<Option<Balance>, EpochError> {
             self.inner.validator_stake(epoch_id, account_id)
+        }
+
+        fn next_epoch_validator(
+            &self,
+            prev_block_hash: &CryptoHash,
+            epoch_id: &EpochId,
+            account_id: &AccountId,
+        ) -> Result<(EpochId, Option<ValidatorStake>), EpochError> {
+            self.inner.next_epoch_validator(prev_block_hash, epoch_id, account_id)
         }
 
         fn validator_total_stake(&self, epoch_id: &EpochId) -> Result<Balance, EpochError> {

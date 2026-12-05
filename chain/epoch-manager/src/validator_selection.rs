@@ -318,6 +318,10 @@ fn apply_epoch_update_to_proposals(
             stake_change.insert(account_id, Balance::ZERO);
             continue;
         }
+        if r.staking_key_hash().is_some() && !proposals_by_account.contains_key(&account_id) {
+            stake_change.insert(account_id, Balance::ZERO);
+            continue;
+        }
         let p = proposals_by_account.entry(account_id).or_insert(r);
         if let Some(reward) = validator_reward.get(p.account_id()) {
             *p.stake_mut() = p.stake().checked_add(*reward).unwrap();
@@ -429,6 +433,58 @@ mod tests {
     use near_primitives::types::validator_stake::ValidatorStake;
     use near_primitives::version::PROTOCOL_VERSION;
     use num_rational::Ratio;
+
+    #[test]
+    fn validator_selection_does_not_carry_an_expired_epoch_key() {
+        use near_primitives::hash::CryptoHash;
+        use near_primitives::types::ValidatorStakeV2;
+
+        let mut info = EpochInfoV3::default();
+        let rotating: AccountId = "rotating.near".parse().unwrap();
+        let classical: AccountId = "classical.near".parse().unwrap();
+        let stake = Balance::from_near(100);
+        let expired = ValidatorStake::V2(ValidatorStakeV2 {
+            account_id: rotating.clone(),
+            public_key: PublicKey::empty(KeyType::ED25519),
+            stake,
+            staking_key_hash: CryptoHash::hash_bytes(b"identity"),
+            authorization: None,
+        });
+        info.validators = vec![
+            expired.clone(),
+            ValidatorStake::new(classical.clone(), PublicKey::empty(KeyType::ED25519), stake),
+        ];
+        info.validator_to_index = to_map(&info.validators);
+        let previous = EpochInfo::V3(info);
+
+        let mut stake_change = BTreeMap::new();
+        let selected = apply_epoch_update_to_proposals(
+            vec![],
+            &previous,
+            &HashMap::new(),
+            &HashMap::new(),
+            &mut stake_change,
+        );
+        assert!(!selected.contains_key(&rotating));
+        assert_eq!(stake_change[&rotating], Balance::ZERO);
+        assert_eq!(selected[&classical].stake(), stake);
+
+        let mut renewed = expired;
+        let ValidatorStake::V2(record) = &mut renewed else { unreachable!() };
+        record.public_key = near_crypto::SecretKey::from_random(KeyType::ED25519).public_key();
+        let selected = apply_epoch_update_to_proposals(
+            vec![renewed.clone()],
+            &previous,
+            &HashMap::new(),
+            &HashMap::new(),
+            &mut stake_change,
+        );
+        assert_eq!(selected[&rotating], renewed);
+        let mut fallback = previous;
+        assert!(!fallback.renew_retained_validator_keys(&HashMap::new()));
+        assert!(fallback.renew_retained_validator_keys(&selected));
+        assert_eq!(fallback.get_validator_by_account(&rotating), Some(renewed));
+    }
 
     #[test]
     fn test_validator_assignment_all_block_producers() {

@@ -5,6 +5,8 @@ mod peer;
 mod proto_conv;
 mod state_sync;
 mod trace_context;
+use near_primitives::validator_epoch_key::ValidatorEpochKeyCommitment;
+
 use borsh::BorshDeserialize;
 use borsh::BorshSerialize;
 use bytesize::{KIB, MIB};
@@ -793,6 +795,9 @@ impl TieredMessageBody {
             RoutedMessageBody::BlockApproval(approval) => {
                 T1MessageBody::BlockApproval(approval).into()
             }
+            RoutedMessageBody::ValidatorEpochKey(key) => {
+                T2MessageBody::ValidatorEpochKey(key).into()
+            }
             RoutedMessageBody::ForwardTx(signed_transaction) => {
                 T2MessageBody::ForwardTx(signed_transaction).into()
             }
@@ -962,6 +967,7 @@ impl T1MessageBody {
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
 pub enum T2MessageBody {
+    ValidatorEpochKey(ValidatorEpochKeyCommitment) = 13,
     ForwardTx(TransactionEnvelope) = 0,
     TxStatusRequest(AccountId, CryptoHash) = 1,
     TxStatusResponse(Box<FinalExecutionOutcomeView>) = 2,
@@ -1045,6 +1051,7 @@ impl T2MessageBody {
 #[repr(u8)]
 pub enum RoutedMessageBody {
     BlockApproval(Approval) = 0,
+    ValidatorEpochKey(ValidatorEpochKeyCommitment) = 42,
     ForwardTx(TransactionEnvelope) = 1,
     TxStatusRequest(AccountId, CryptoHash) = 2,
     TxStatusResponse(FinalExecutionOutcomeView) = 3,
@@ -1114,6 +1121,9 @@ impl fmt::Debug for RoutedMessageBody {
                 "Approval({}, {}, {:?})",
                 approval.target_height, approval.account_id, approval.inner
             ),
+            RoutedMessageBody::ValidatorEpochKey(key) => {
+                write!(f, "epoch key for {}", key.account_id)
+            }
             RoutedMessageBody::ForwardTx(tx) => write!(f, "tx {}", tx.get_hash()),
             RoutedMessageBody::TxStatusRequest(account_id, hash) => {
                 write!(f, "TxStatusRequest({}, {})", account_id, hash)
@@ -1268,6 +1278,7 @@ impl From<TieredMessageBody> for RoutedMessageBody {
                 }
             },
             TieredMessageBody::T2(body) => match *body {
+                T2MessageBody::ValidatorEpochKey(key) => RoutedMessageBody::ValidatorEpochKey(key),
                 T2MessageBody::ForwardTx(signed_transaction) => {
                     RoutedMessageBody::ForwardTx(signed_transaction)
                 }

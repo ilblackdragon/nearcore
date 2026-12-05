@@ -142,6 +142,7 @@ impl Block {
         // TODO(spice): Once spice is released remove Option.
         // Spice block is created IFF this is Some.
         spice_info: Option<SpiceNewBlockProductionInfo>,
+        epoch_key_commitments: Vec<crate::types::validator_stake::ValidatorStake>,
     ) -> Self {
         // Collect aggregate of validators and gas usage/limits from chunks.
 
@@ -177,6 +178,8 @@ impl Block {
             )
             .unwrap();
         }
+
+        prev_validator_proposals.extend(epoch_key_commitments);
 
         let next_gas_price = if let Some(ref spice_info) = spice_info {
             Self::compute_gas_price_from_certified_results_checked(

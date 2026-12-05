@@ -322,7 +322,9 @@ fn get_key_and_token_cost(message: &PeerMessage) -> Option<(RateLimitedPeerMessa
                 }
             },
             TieredMessageBody::T2(msg) => match msg.as_ref() {
-                T2MessageBody::ForwardTx(_) => Some((ForwardTx, 1)),
+                T2MessageBody::ValidatorEpochKey(_) | T2MessageBody::ForwardTx(_) => {
+                    Some((ForwardTx, 1))
+                }
                 T2MessageBody::TxStatusRequest(_, _) => Some((TxStatusRequest, 1)),
                 T2MessageBody::TxStatusResponse(_) => Some((TxStatusResponse, 1)),
                 T2MessageBody::PartialEncodedChunkRequest(_) => {

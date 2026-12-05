@@ -31,7 +31,7 @@ use near_primitives::types::validator_stake::ValidatorStake;
 use near_primitives::types::{
     AccountId, Balance, BlockHeight, EpochInfoProvider, NonceIndex, StorageUsage,
 };
-use near_primitives::version::ProtocolVersion;
+use near_primitives::version::{ProtocolFeature, ProtocolVersion};
 use near_primitives_core::account::id::AccountType;
 use near_store::{
     StorageError, TrieUpdate, compute_gas_key_balance_sum, get_access_key, get_gas_key_nonce,
@@ -60,9 +60,23 @@ pub(crate) fn action_stake(
     result: &mut ActionResult,
     account_id: &AccountId,
     stake: &StakeAction,
-    last_block_hash: &CryptoHash,
+    apply_state: &ApplyState,
     epoch_info_provider: &dyn EpochInfoProvider,
 ) -> Result<(), RuntimeError> {
+    let last_block_hash = &apply_state.prev_block.hash;
+    if ProtocolFeature::ValidatorEpochKeys.enabled(apply_state.current_protocol_version) {
+        let (_, previous) = epoch_info_provider.next_epoch_validator(
+            last_block_hash,
+            &apply_state.epoch_id,
+            account_id,
+        )?;
+        if let Some(identity) = previous.and_then(|v| v.staking_key_hash()) {
+            if identity != CryptoHash::hash_borsh(&stake.public_key) {
+                result.result = Err(ActionErrorKind::ValidatorStakingIdentityMismatch.into());
+                return Ok(());
+            }
+        }
+    }
     let increment = stake.stake.saturating_sub(account.locked());
 
     if let Some(new_balance) = account.amount().checked_sub(increment) {

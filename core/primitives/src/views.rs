@@ -2546,6 +2546,7 @@ pub struct FinalExecutionOutcomeWithReceiptView {
 
 pub mod validator_stake_view {
     pub use super::ValidatorStakeViewV1;
+    use crate::types::ValidatorStakeV2;
     use crate::types::validator_stake::ValidatorStake;
     use borsh::{BorshDeserialize, BorshSerialize};
     use near_primitives_core::types::AccountId;
@@ -2558,6 +2559,7 @@ pub mod validator_stake_view {
     #[serde(tag = "validator_stake_struct_version")]
     pub enum ValidatorStakeView {
         V1(ValidatorStakeViewV1),
+        V2(ValidatorStakeV2),
     }
 
     impl ValidatorStakeView {
@@ -2569,6 +2571,7 @@ pub mod validator_stake_view {
         pub fn take_account_id(self) -> AccountId {
             match self {
                 Self::V1(v1) => v1.account_id,
+                Self::V2(v2) => v2.account_id,
             }
         }
 
@@ -2576,6 +2579,7 @@ pub mod validator_stake_view {
         pub fn account_id(&self) -> &AccountId {
             match self {
                 Self::V1(v1) => &v1.account_id,
+                Self::V2(v2) => &v2.account_id,
             }
         }
     }
@@ -2583,6 +2587,7 @@ pub mod validator_stake_view {
     impl From<ValidatorStake> for ValidatorStakeView {
         fn from(stake: ValidatorStake) -> Self {
             match stake {
+                ValidatorStake::V2(v2) => Self::V2(v2),
                 ValidatorStake::V1(v1) => Self::V1(ValidatorStakeViewV1 {
                     account_id: v1.account_id,
                     public_key: v1.public_key,
@@ -2595,6 +2600,7 @@ pub mod validator_stake_view {
     impl From<ValidatorStakeView> for ValidatorStake {
         fn from(view: ValidatorStakeView) -> Self {
             match view {
+                ValidatorStakeView::V2(v2) => Self::V2(v2),
                 ValidatorStakeView::V1(v1) => Self::new_v1(v1.account_id, v1.public_key, v1.stake),
             }
         }

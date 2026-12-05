@@ -225,6 +225,9 @@ pub struct Config {
     pub genesis_file: String,
     pub genesis_records_file: Option<String>,
     pub validator_key_file: String,
+    /// Directory of prepared epoch signers, relative to the node home or absolute.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub validator_epoch_key_dir: Option<PathBuf>,
     pub node_key_file: String,
     #[cfg(feature = "json_rpc")]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -496,6 +499,7 @@ impl Default for Config {
             genesis_file: GENESIS_CONFIG_FILENAME.to_string(),
             genesis_records_file: None,
             validator_key_file: VALIDATOR_KEY_FILE.to_string(),
+            validator_epoch_key_dir: None,
             node_key_file: NODE_KEY_FILE.to_string(),
             #[cfg(feature = "json_rpc")]
             rpc: Some(RpcConfig::default()),
@@ -757,6 +761,7 @@ impl NearConfig {
             client_config: ClientConfig {
                 version: Default::default(),
                 chain_id: genesis.config.chain_id.clone(),
+                validator_epoch_key_dir: config.validator_epoch_key_dir.clone(),
                 rpc_addr: config.rpc_addr(),
                 expected_shutdown: MutableConfigValue::new(
                     config.expected_shutdown,
@@ -1771,7 +1776,13 @@ pub fn load_validator_key(validator_file: &Path) -> anyhow::Result<Option<Arc<Va
         return Ok(None);
     }
     match InMemoryValidatorSigner::from_file(&validator_file) {
-        Ok(signer) => Ok(Some(Arc::new(signer))),
+        Ok(signer) => {
+            anyhow::ensure!(
+                near_crypto::key_conversion::is_valid_staking_key(&signer.public_key()),
+                "validator_key_file requires a VRF-compatible Ed25519 operational key"
+            );
+            Ok(Some(Arc::new(signer)))
+        }
         Err(_) => {
             let error_message =
                 format!("Failed initializing validator signer from {}", validator_file.display());
@@ -1859,12 +1870,14 @@ pub fn load_config(
     if genesis.is_none() || network_signer.is_none() {
         panic!("Genesis and network_signer should not be None by now.")
     }
-    let near_config = NearConfig::new(
+    let mut near_config = NearConfig::new(
         config,
         genesis.unwrap(),
         network_signer.unwrap().into(),
         MutableConfigValue::new(validator_signer, "validator_signer"),
     )?;
+    near_config.client_config.validator_epoch_key_dir =
+        near_config.config.validator_epoch_key_dir.as_ref().map(|path| dir.join(path));
     Ok(near_config)
 }
 

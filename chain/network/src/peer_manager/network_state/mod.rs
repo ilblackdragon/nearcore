@@ -1035,6 +1035,10 @@ impl NetworkState {
                     self.client.send_async(TxStatusResponse(tx_result.into())).await.ok();
                     None
                 }
+                T2MessageBody::ValidatorEpochKey(key) => {
+                    let _ = self.client.send_async(key).await;
+                    None
+                }
                 T2MessageBody::ForwardTx(transaction) => {
                     self.client
                         .send_async(ProcessTxRequest {

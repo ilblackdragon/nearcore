@@ -259,6 +259,7 @@ impl ClientConfig {
         ClientConfig {
             version: Default::default(),
             chain_id: "unittest".to_string(),
+            validator_epoch_key_dir: None,
             rpc_addr: Some("0.0.0.0:3030".to_string()),
             expected_shutdown: MutableConfigValue::new(None, "expected_shutdown"),
             block_production_tracking_delay: MutableConfigValue::new(

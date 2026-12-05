@@ -211,6 +211,17 @@ impl Handler<SpanWrapped<GetClientConfig>, Result<ClientConfig, GetClientConfigE
     }
 }
 
+impl Handler<near_client_primitives::types::SubmitValidatorEpochKey, Result<(), String>>
+    for ReaderNodeActor
+{
+    fn handle(
+        &mut self,
+        _: near_client_primitives::types::SubmitValidatorEpochKey,
+    ) -> Result<(), String> {
+        Err("archive reader does not relay validator messages".to_owned())
+    }
+}
+
 impl Handler<SpanWrapped<GetNetworkInfo>, Result<NetworkInfoResponse, String>> for ReaderNodeActor {
     fn handle(&mut self, _msg: SpanWrapped<GetNetworkInfo>) -> Result<NetworkInfoResponse, String> {
         Err("a cloud archive reader joins no network".to_string())

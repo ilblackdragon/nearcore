@@ -146,6 +146,11 @@ previous epoch's last final block. The proof contains one
 `EpochSyncProofEpochData` entry per epoch (block producers, last final block
 header, endorsements) plus extra data for the last two epochs.
 
+An epoch-sync handoff containing a post-quantum validator identity requires
+the versioned block-producer hash. Historical unversioned hashes cover only
+the account, operational key and stake, so the verifier rejects V2 records
+under that encoding.
+
 Nodes maintain the epoch sync proof incrementally — at the beginning of every
 epoch, the proof is extended by one epoch and stored in compressed form. When a
 peer requests a proof, the node returns the pre-computed proof directly without

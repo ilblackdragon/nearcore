@@ -365,6 +365,37 @@ impl EpochInfo {
         }
     }
 
+    /// Refresh keys when insufficient stake forces a copy of the previous settlement.
+    /// Every retained PQ identity must have authorized its key for this epoch.
+    pub fn renew_retained_validator_keys(
+        &mut self,
+        renewed: &HashMap<AccountId, ValidatorStake>,
+    ) -> bool {
+        let validators = match self {
+            Self::V1(_) => return true,
+            Self::V2(v) => &mut v.validators,
+            Self::V3(v) => &mut v.validators,
+            Self::V4(v) => &mut v.validators,
+            Self::V5(v) => &mut v.validators,
+        };
+        for validator in validators {
+            if let Some(identity) = validator.staking_key_hash() {
+                let Some(next) = renewed.get(validator.account_id()) else {
+                    return false;
+                };
+                if next.staking_key_hash() != Some(identity)
+                    || next.public_key() == validator.public_key()
+                {
+                    return false;
+                }
+                let stake = validator.stake();
+                *validator = next.clone();
+                *validator.stake_mut() = stake;
+            }
+        }
+        true
+    }
+
     #[inline]
     pub fn validators_iter(&self) -> ValidatorStakeIter<'_> {
         match self {

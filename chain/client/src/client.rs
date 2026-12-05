@@ -73,17 +73,21 @@ use near_primitives::sharding::{
 use near_primitives::transaction::{
     SignedTransaction, TransactionEnvelope, ValidatedTransactionEnvelope,
 };
+use near_primitives::types::validator_stake::ValidatorStake;
 use near_primitives::types::{AccountId, ApprovalStake, BlockHeight, EpochId, NumBlocks};
 use near_primitives::unwrap_or_return;
 use near_primitives::upgrade_schedule::ProtocolUpgradeVotingSchedule;
 use near_primitives::utils::MaybeValidated;
+use near_primitives::validator_epoch_key::{
+    MAX_COMMITMENTS_PER_BLOCK, ValidatorEpochKeyCommitment,
+};
 use near_primitives::validator_signer::ValidatorSigner;
 use near_primitives::version::ProtocolFeature;
 use near_primitives::views::{CatchupStatusView, DroppedReason};
 use parking_lot::Mutex;
 use reed_solomon_erasure::galois_8::ReedSolomon;
 use std::cmp::max;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, OnceLock};
 use tracing::instrument;
@@ -121,6 +125,8 @@ pub struct Client {
     #[cfg(feature = "sandbox")]
     pub(crate) accrued_fastforward_delta: near_primitives::types::BlockHeightDelta,
 
+    pending_epoch_keys: BTreeMap<AccountId, ValidatorStake>,
+    pending_epoch_key_anchor: Option<EpochId>,
     pub clock: Clock,
     pub config: ClientConfig,
     pub chain: Chain,
@@ -230,10 +236,128 @@ impl Client {
         is_updated
     }
 
+    /// Accept a standalone message at a producer, including from a candidate
+    /// that has never produced a block. Recheck it against the production fork.
+    pub(crate) fn queue_epoch_key(
+        &mut self,
+        message: ValidatorEpochKeyCommitment,
+    ) -> Result<(), String> {
+        let parent = self.chain.head().map_err(|e| e.to_string())?.last_block_hash;
+        let anchor = message.authorization.next_epoch_id;
+        let proposal = ValidatorStake::from(message);
+        if !self.epoch_manager.accepts_epoch_key(&parent, &proposal).map_err(|e| e.to_string())? {
+            return Err(
+                "unknown registration, stale epoch, duplicate or invalid epoch key".to_owned()
+            );
+        }
+        // A relay may never produce a block itself. Drop stale messages even
+        // when block production never visits this queue.
+        if self.pending_epoch_key_anchor != Some(anchor) {
+            self.pending_epoch_keys.clear();
+            self.pending_epoch_key_anchor = Some(anchor);
+        }
+        self.pending_epoch_keys.insert(proposal.account_id().clone(), proposal);
+        Ok(())
+    }
+
+    pub fn submit_epoch_key(&mut self, message: ValidatorEpochKeyCommitment) -> Result<(), String> {
+        let head = self.chain.head().map_err(|err| err.to_string())?;
+        self.queue_epoch_key(message.clone())?;
+        let epoch = self
+            .epoch_manager
+            .get_epoch_id_from_prev_block(&head.last_block_hash)
+            .map_err(|err| err.to_string())?;
+        let local = self.validator_signer.get();
+        let mut recipients = HashSet::new();
+        for offset in 1..=4 {
+            let producer = self
+                .epoch_manager
+                .get_block_producer(&epoch, head.height.saturating_add(offset))
+                .map_err(|err| err.to_string())?;
+            if local.as_ref().is_none_or(|s| s.validator_id() != &producer)
+                && recipients.insert(producer.clone())
+            {
+                self.network_adapter.send(PeerManagerMessageRequest::NetworkRequests(
+                    NetworkRequests::ValidatorEpochKey(producer, message.clone()),
+                ));
+            }
+        }
+        if local.is_none() {
+            self.pending_epoch_keys.remove(&message.account_id);
+        }
+        Ok(())
+    }
+
+    fn epoch_keys_for_block(&mut self, parent: &CryptoHash) -> Result<Vec<ValidatorStake>, Error> {
+        let mut keys = Vec::new();
+        let mut expired = Vec::new();
+        for (account, proposal) in &self.pending_epoch_keys {
+            if self.epoch_manager.accepts_epoch_key(parent, proposal)? {
+                keys.push(proposal.clone());
+                if keys.len() == MAX_COMMITMENTS_PER_BLOCK {
+                    break;
+                }
+            } else {
+                expired.push(account.clone());
+            }
+        }
+        for account in expired {
+            self.pending_epoch_keys.remove(&account);
+        }
+        Ok(keys)
+    }
+
     /// Updates client's mutable validator signer.
     /// It will update all validator signers that synchronize with it.
     pub(crate) fn update_validator_signer(&self, signer: Option<Arc<ValidatorSigner>>) -> bool {
         self.validator_signer.update(signer)
+    }
+
+    /// Select the prepared operational signer for duties following this parent.
+    /// The configured validator key supplies the account on startup. A fork
+    /// switch resolves the signer again from the selected public key.
+    pub(crate) fn activate_epoch_key(&self, parent: &CryptoHash) -> Result<bool, Error> {
+        let Some(dir) = &self.config.validator_epoch_key_dir else {
+            return Ok(false);
+        };
+        let Some(signer) = self.validator_signer.get() else {
+            return Ok(false);
+        };
+        let epoch = self.epoch_manager.get_epoch_id_from_prev_block(parent)?;
+        let Some(validator) = self
+            .epoch_manager
+            .get_epoch_info(&epoch)?
+            .get_validator_by_account(signer.validator_id())
+        else {
+            return Ok(false);
+        };
+        let Some(identity) = validator.staking_key_hash() else {
+            return Ok(false);
+        };
+        if validator.public_key() == &signer.public_key() {
+            return Ok(true);
+        }
+        let anchor = self.epoch_manager.get_prev_epoch_id_from_prev_block(parent)?;
+        let path = dir.join(near_primitives::validator_epoch_key::epoch_key_filename(
+            &self.config.chain_id,
+            validator.account_id(),
+            identity,
+            &anchor,
+        ));
+        let prepared = near_primitives::validator_signer::InMemoryValidatorSigner::from_file(&path)
+            .map_err(|err| {
+                Error::BlockProducer(format!("cannot load epoch key {}: {err}", path.display()))
+            })?;
+        if prepared.validator_id() != validator.account_id()
+            || &prepared.public_key() != validator.public_key()
+        {
+            return Err(Error::BlockProducer(format!(
+                "prepared epoch key {} differs from selected key",
+                path.display()
+            )));
+        }
+        self.update_validator_signer(Some(Arc::new(prepared)));
+        Ok(true)
     }
 
     /// Checks the validator key once per epoch on new head blocks while not syncing.
@@ -470,6 +594,8 @@ impl Client {
         }
 
         let client = Self {
+            pending_epoch_keys: BTreeMap::new(),
+            pending_epoch_key_anchor: None,
             adv_produce_blocks: None,
             #[cfg(feature = "sandbox")]
             accrued_fastforward_delta: 0,
@@ -1176,6 +1302,7 @@ impl Client {
             None
         };
 
+        let epoch_key_commitments = self.epoch_keys_for_block(&prev_hash)?;
         let block = Arc::new(Block::produce(
             protocol_version,
             self.upgrade_schedule
@@ -1201,6 +1328,7 @@ impl Client {
             optimistic_block,
             shard_split,
             spice_info,
+            epoch_key_commitments,
         ));
 
         // Update latest known even before returning block out, to prevent race conditions.
@@ -1907,7 +2035,15 @@ impl Client {
                 tracing::error!(target: "client", ?err, "failed to update network chain info");
             }
 
-            self.check_validator_key_on_new_head(&block);
+            if !self.sync_handler.sync_status.is_syncing() {
+                match self.activate_epoch_key(block.hash()) {
+                    Ok(true) => {}
+                    Ok(false) => self.check_validator_key_on_new_head(&block),
+                    Err(err) => {
+                        tracing::error!(target: "client", ?err, "cannot activate selected epoch signer")
+                    }
+                }
+            }
 
             // If the next block is the first of the next epoch and the shard
             // layout is changing we need to reshard the transaction pool.

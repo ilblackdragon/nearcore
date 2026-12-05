@@ -93,6 +93,7 @@ impl NeardCmd {
         };
 
         match neard_cmd.subcmd {
+            NeardSubCommand::PrepareEpochKey(cmd) => cmd.run()?,
             NeardSubCommand::Init(cmd) => cmd.run(&home_dir)?,
             NeardSubCommand::Localnet(cmd) => cmd.run(&home_dir),
             NeardSubCommand::Run(cmd) => cmd.run(
@@ -220,6 +221,9 @@ pub(super) enum NeardSubCommand {
     /// View DB state.
     #[clap(name = "view-state", alias = "view_state")]
     StateViewer(StateViewerCommand),
+
+    /// Generate an epoch signing key and print its signed public commitment.
+    PrepareEpochKey(PrepareEpochKeyCommand),
 
     /// Verify proofs
     #[clap(alias = "verify_proof")]
@@ -805,6 +809,91 @@ pub enum VerifyProofError {
 }
 
 #[derive(clap::Parser)]
+pub struct PrepareEpochKeyCommand {
+    /// ML-DSA identity key file. Its account_id is the staking account.
+    #[clap(long)]
+    identity_key_file: PathBuf,
+    #[clap(long)]
+    chain_id: String,
+    /// During epoch T, use the known ID of T+1 to authorize a key for T+2.
+    #[clap(long)]
+    next_epoch_id: near_primitives::types::EpochId,
+    /// Place generated operational credentials here. Repeating the command
+    /// with the same context reuses the pending key.
+    #[clap(long)]
+    epoch_key_dir: PathBuf,
+}
+
+impl PrepareEpochKeyCommand {
+    fn run(&self) -> anyhow::Result<()> {
+        println!("{}", serde_json::to_string(&self.prepare()?)?);
+        Ok(())
+    }
+
+    fn prepare(
+        &self,
+    ) -> anyhow::Result<near_primitives::validator_epoch_key::ValidatorEpochKeyCommitment> {
+        use near_crypto::{KeyFile, KeyType, SecretKey};
+        use near_primitives::validator_epoch_key::{
+            EpochKeyAuthorization, ValidatorEpochKeyCommitment,
+        };
+
+        let identity = KeyFile::from_file(&self.identity_key_file)?;
+        anyhow::ensure!(
+            identity.public_key.key_type().is_post_quantum(),
+            "expected an ML-DSA validator identity"
+        );
+        let filename = near_primitives::validator_epoch_key::epoch_key_filename(
+            &self.chain_id,
+            &identity.account_id,
+            CryptoHash::hash_borsh(&identity.public_key),
+            &self.next_epoch_id,
+        );
+        std::fs::create_dir_all(&self.epoch_key_dir)?;
+        let path = self.epoch_key_dir.join(filename);
+        if !path.try_exists()? {
+            let secret_key = SecretKey::from_random(KeyType::ED25519);
+            let key = KeyFile {
+                account_id: identity.account_id.clone(),
+                public_key: secret_key.public_key(),
+                secret_key,
+            };
+            let mut temp = tempfile::NamedTempFile::new_in(&self.epoch_key_dir)?;
+            serde_json::to_writer_pretty(&mut temp, &key)?;
+            temp.as_file().sync_all()?;
+            if let Err(err) = temp.persist_noclobber(&path) {
+                if err.error.kind() != std::io::ErrorKind::AlreadyExists {
+                    return Err(err.into());
+                }
+            }
+        }
+        let key = KeyFile::from_file(&path)?;
+        anyhow::ensure!(
+            key.account_id == identity.account_id
+                && near_crypto::key_conversion::is_valid_staking_key(&key.public_key),
+            "unexpected epoch key file"
+        );
+        let hash = EpochKeyAuthorization::signing_hash(
+            &self.chain_id,
+            &identity.account_id,
+            &self.next_epoch_id,
+            &key.public_key,
+        );
+        let commitment = ValidatorEpochKeyCommitment {
+            account_id: identity.account_id,
+            public_key: key.public_key,
+            authorization: EpochKeyAuthorization {
+                staking_key: identity.public_key,
+                next_epoch_id: self.next_epoch_id,
+                signature: identity.secret_key.sign(hash.as_bytes()),
+            },
+        };
+        tracing::info!(epoch_key_file = %path.display(), "prepared validator epoch key");
+        Ok(commitment)
+    }
+}
+
+#[derive(clap::Parser)]
 pub struct VerifyProofSubCommand {
     #[clap(long)]
     json_file_path: String,
@@ -1048,6 +1137,34 @@ fn check_kernel_params() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prepare_epoch_key_reuses_pending_key_and_rotates_next_epoch() {
+        use near_crypto::{KeyFile, KeyType, SecretKey};
+        use near_primitives::types::EpochId;
+
+        let dir = tempfile::tempdir().unwrap();
+        let identity_key_file = dir.path().join("identity.json");
+        let sk = SecretKey::from_random(KeyType::MLDSA65);
+        KeyFile {
+            account_id: "validator".parse().unwrap(),
+            public_key: sk.public_key(),
+            secret_key: sk,
+        }
+        .write_to_file(&identity_key_file)
+        .unwrap();
+        let mut cmd = super::PrepareEpochKeyCommand {
+            chain_id: "test".to_owned(),
+            identity_key_file,
+            epoch_key_dir: dir.path().join("epochs"),
+            next_epoch_id: EpochId(CryptoHash::hash_bytes(b"first")),
+        };
+        let first = cmd.prepare().unwrap();
+        assert!(first.authorization.verify(&cmd.chain_id, &first.account_id, &first.public_key));
+        assert_eq!(cmd.prepare().unwrap().public_key, first.public_key);
+        cmd.next_epoch_id = EpochId(CryptoHash::hash_bytes(b"second"));
+        assert_ne!(cmd.prepare().unwrap().public_key, first.public_key);
+    }
+
     use super::{CryptoHash, NeardCmd, NeardSubCommand, VerifyProofError, VerifyProofSubCommand};
     use clap::Parser;
     use std::str::FromStr;

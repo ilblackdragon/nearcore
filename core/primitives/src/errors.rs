@@ -1101,6 +1101,8 @@ pub enum ActionErrorKind {
         number_of_nonces: u64,
         limit: u64,
     } = 32,
+    /// A stake update must use the identity registered for this validator.
+    ValidatorStakingIdentityMismatch = 33,
 }
 
 impl From<ActionErrorKind> for ActionError {
@@ -1349,6 +1351,9 @@ impl Display for ActionErrorKind {
             ),
             ActionErrorKind::TriesToUnstake { account_id } => {
                 write!(f, "Account {:?} is not yet staked, but tries to unstake", account_id)
+            }
+            ActionErrorKind::ValidatorStakingIdentityMismatch => {
+                write!(f, "Staking public key differs from the enrolled validator identity")
             }
             ActionErrorKind::TriesToStake { account_id, stake, locked, balance } => write!(
                 f,

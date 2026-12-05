@@ -294,7 +294,7 @@ impl fmt::Debug for FunctionCallAction {
 pub struct StakeAction {
     /// Amount of tokens to stake.
     pub stake: Balance,
-    /// Validator key which will be used to sign transactions on behalf of signer_id
+    /// Classical consensus key, or a post-quantum identity after ValidatorEpochKeys activation.
     pub public_key: PublicKey,
 }
 

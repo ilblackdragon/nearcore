@@ -49,6 +49,13 @@ pub const CHUNK_GRANDPARENT_ANCHOR_HEIGHT_OFFSET: BlockHeight = 2;
 /// protocol version. This may simplify the usage of the EpochManagerAdapter in
 /// a few places where it's cumbersome to get the epoch id.
 pub trait EpochManagerAdapter: Send + Sync {
+    /// Verify a signed epoch-key message against the registration on this fork.
+    fn accepts_epoch_key(
+        &self,
+        parent: &CryptoHash,
+        message: &ValidatorStake,
+    ) -> Result<bool, EpochError>;
+
     fn get_epoch_config_from_protocol_version(
         &self,
         protocol_version: ProtocolVersion,
@@ -1063,6 +1070,42 @@ pub fn epoch_chunk_producers_for_shard(
 }
 
 impl EpochManagerAdapter for EpochManagerHandle {
+    fn accepts_epoch_key(
+        &self,
+        parent: &CryptoHash,
+        message: &ValidatorStake,
+    ) -> Result<bool, EpochError> {
+        let epoch_id = self.get_epoch_id_from_prev_block(parent)?;
+        let manager = self.read();
+        let info = manager.get_epoch_info(&epoch_id)?;
+        if !ProtocolFeature::ValidatorEpochKeys.enabled(info.protocol_version()) {
+            return Ok(false);
+        }
+        let next = manager.get_next_epoch_id_from_prev_block(parent)?;
+        let account = message.account_id();
+        let selected = manager.get_epoch_info(&next)?.get_validator_by_account(account);
+        let parent_info = manager.get_block_info(parent)?;
+        let stats = if parent_info.epoch_id() == &epoch_id && !parent_info.is_genesis() {
+            Some(manager.get_aggregated_epoch_stats(parent)?)
+        } else {
+            None
+        };
+        if stats.as_ref().and_then(|s| s.commitment(account)).is_some() {
+            return Ok(false);
+        }
+        let registration =
+            stats.as_ref().and_then(|s| s.all_proposals().get(account)).or(selected.as_ref());
+        let Some(registration) = registration else {
+            return Ok(false);
+        };
+        Ok(!registration.stake().is_zero()
+            && registration
+                .registered_identity()
+                .is_some_and(|id| Some(id) == message.staking_key_hash())
+            && selected.as_ref().is_none_or(|prev| prev.public_key() != message.public_key())
+            && message.valid_commitment(manager.config.chain_id(), &next))
+    }
+
     fn num_total_parts(&self) -> usize {
         let epoch_manager = self.read();
         let genesis_protocol_version = epoch_manager.config.genesis_protocol_version();

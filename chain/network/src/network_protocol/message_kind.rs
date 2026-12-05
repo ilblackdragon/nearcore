@@ -81,6 +81,7 @@ pub enum T1MessageKind {
 #[borsh(use_discriminant = true)]
 #[repr(u8)]
 pub enum T2MessageKind {
+    ValidatorEpochKey = 13,
     ForwardTx = 0,
     TxStatusRequest = 1,
     TxStatusResponse = 2,
@@ -153,7 +154,7 @@ impl PeerMessageKind {
                     | SpiceContractCodeResponse => MAX_LARGE_MESSAGE_SIZE,
                 },
                 T2(kind) => match kind {
-                    TxStatusRequest
+                    ValidatorEpochKey | TxStatusRequest
                     | Ping
                     | Pong
                     | ChunkStateWitnessAck
@@ -256,6 +257,7 @@ impl T1MessageBody {
 impl T2MessageBody {
     pub fn kind(&self) -> T2MessageKind {
         match self {
+            T2MessageBody::ValidatorEpochKey(_) => T2MessageKind::ValidatorEpochKey,
             T2MessageBody::ForwardTx(_) => T2MessageKind::ForwardTx,
             T2MessageBody::TxStatusRequest(_, _) => T2MessageKind::TxStatusRequest,
             T2MessageBody::TxStatusResponse(_) => T2MessageKind::TxStatusResponse,

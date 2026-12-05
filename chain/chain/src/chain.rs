@@ -385,7 +385,9 @@ fn validate_block_proposals(block: &Block) -> Result<(), Error> {
     } else {
         block.chunks().iter_new().flat_map(|chunk| chunk.prev_validator_proposals()).collect()
     };
-    for pair in expected.iter().zip_longest(block.header().prev_validator_proposals()) {
+    for pair in expected.iter().zip_longest(
+        block.header().prev_validator_proposals().filter(|p| p.authorization().is_none()),
+    ) {
         let itertools::EitherOrBoth::Both(cp, hp) = pair else {
             return Err(Error::InvalidValidatorProposals);
         };
@@ -926,6 +928,23 @@ impl Chain {
 
         let epoch_protocol_version =
             self.epoch_manager.get_epoch_protocol_version(header.epoch_id())?;
+        let mut commitment_accounts = HashSet::new();
+        for p in header.prev_validator_proposals() {
+            if p.staking_key_hash().is_none() {
+                if !commitment_accounts.is_empty() {
+                    return Err(Error::InvalidValidatorProposals);
+                }
+                continue;
+            }
+            if !ProtocolFeature::ValidatorEpochKeys.enabled(epoch_protocol_version)
+                || !commitment_accounts.insert(p.account_id().clone())
+                || commitment_accounts.len()
+                    > near_primitives::validator_epoch_key::MAX_COMMITMENTS_PER_BLOCK
+                || !self.epoch_manager.accepts_epoch_key(header.prev_hash(), &p)?
+            {
+                return Err(Error::InvalidValidatorProposals);
+            }
+        }
         if header.latest_protocol_version() < epoch_protocol_version {
             tracing::error!(
                 header_version = %header.latest_protocol_version(),

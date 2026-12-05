@@ -19,7 +19,8 @@ transaction-signature work. It is available from protocol version 87
 
 Scope of the integration: transaction signing, access keys, and the
 `ml_dsa_verify` host function. Validator keys, block/chunk signatures, and
-implicit-account derivation remain unchanged and are out of scope.
+implicit-account derivation are outside that transaction-signature integration.
+The nightly validator staking extension is described below.
 
 ## Key design decisions
 
@@ -193,9 +194,8 @@ Gas:
 
 ### 8. Out-of-scope (and why)
 
-- **Validator / staking keys** remain ed25519-only. `is_valid_staking_key`
-  (`core/crypto/src/key_conversion.rs`) returns false for any ML-DSA-65
-  variant.
+- **Consensus signing keys** remain Ed25519. The staking extension below
+  uses ML-DSA-65 to authorize the Ed25519 keys used by consensus.
 - **Implicit accounts** (NEAR-style and ETH-style) unchanged. PQ implicit
   accounts are a separate research item.
 - **Host functions / on-chain verification primitives**: out of scope for the
@@ -312,3 +312,50 @@ These do not block stabilization and are tracked as follow-up work:
     Not part of this feature, but the access-key hashing here has set the
     precedent (SHA3-256, domain-separated) that implicit-account derivation
     should probably follow.
+
+## Validator epoch keys
+
+At nightly protocol version 160 the original `Stake { stake, public_key }`
+action (Borsh tag 4) accepts ML-DSA-65 as the validator identity. Ed25519
+selects classical staking. The existing contract staking host call accepts
+the same tagged key. A pool can change its balance or unstake with its
+registered identity in the action; normal staking-account permissions apply.
+An enrolled account can register a different identity after leaving the
+current and next validator sets.
+
+During epoch T, use the ID of T+1 to prepare an independent key for T+2:
+
+```sh
+neard prepare-epoch-key --chain-id "$CHAIN_ID" --next-epoch-id "$NEXT_EPOCH_ID" \
+  --identity-key-file identity.json --epoch-key-dir epoch-keys > commitment.json
+```
+
+The command creates a private Ed25519 key file and prints only the public
+message. Retries for the same chain, identity and epoch reuse that file.
+Send the contents of `commitment.json` as the named JSON-RPC parameters of
+`EXPERIMENTAL_submit_validator_epoch_key` on an upgraded node.
+The RPC node validates the message and routes it to producers scheduled in the
+next four heights. A successful response acknowledges submission. Producers
+recheck it against their chosen parent before inclusion. A new candidate
+can submit as soon as a parent on that fork records its staking proposal.
+
+The signature covers the SHA-256 digest of the Borsh tuple
+`("NEAR_VALIDATOR_EPOCH_KEY_COMMITMENT_V1", chain_id, account_id, next_epoch_id, operational_public_key)`.
+The account's balance is determined by staking. Each header can append up to
+four messages after its chunk-derived proposals. Each uses the V2 record with
+zero balance, the full authorization and the hash of the tagged identity key.
+A fork accepts one commitment per registered account per selection epoch.
+Selection combines the latest stake with the authorized Ed25519 key and
+retains the identity hash. The full signature is omitted from the selected set.
+
+Set `validator_epoch_key_dir` in the validator's config to the directory
+containing its prepared operational files. The validator loads the selected
+signer at startup and at the epoch boundary, checking its account and public
+key against the epoch record. The configured validator key identifies the
+node's account. Store the ML-DSA identity separately. Without this directory,
+the operator can activate keys using the existing validator-key reload.
+Keep committed keys available across restarts until their duties finish. Delete retired
+secrets according to the operator's storage policy. A missed renewal excludes
+the account from selection. When too few eligible validators remain to form
+a set, epoch finalization can stall. Block signatures, finality and the
+Ristretto randomness beacon retain their classical security assumptions.

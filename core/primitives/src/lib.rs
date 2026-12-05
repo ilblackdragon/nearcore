@@ -56,6 +56,7 @@ pub mod universal_state_init;
 pub mod universal_state_init_vectors;
 pub mod upgrade_schedule;
 pub mod utils;
+pub mod validator_epoch_key;
 pub mod validator_mandates;
 pub mod validator_signer;
 pub mod version;

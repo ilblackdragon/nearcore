@@ -189,7 +189,7 @@ fn validate_action_with_mode(
             validate_function_call_action(limit_config, a, current_protocol_version, mode)
         }
         Action::Transfer(_) => validate_transfer_action(receiver, current_protocol_version, mode),
-        Action::Stake(a) => validate_stake_action(a),
+        Action::Stake(a) => validate_stake_action(a, current_protocol_version),
         Action::AddKey(a) => validate_add_key_action(limit_config, a),
         Action::DeleteKey(_) => Ok(()),
         Action::DeleteAccount(a) => validate_delete_action(a),
@@ -365,7 +365,15 @@ fn validate_function_call_action(
 }
 
 /// Validates `StakeAction`. Checks that the `public_key` is a valid staking key.
-fn validate_stake_action(action: &StakeAction) -> Result<(), ActionsValidationError> {
+fn validate_stake_action(
+    action: &StakeAction,
+    version: ProtocolVersion,
+) -> Result<(), ActionsValidationError> {
+    if ProtocolFeature::ValidatorEpochKeys.enabled(version)
+        && action.public_key.key_type().is_post_quantum()
+    {
+        return Ok(());
+    }
     if !is_valid_staking_key(&action.public_key) {
         return Err(ActionsValidationError::UnsuitableStakingKey {
             public_key: Box::new(action.public_key.clone()),
@@ -995,6 +1003,17 @@ mod tests {
             PROTOCOL_VERSION,
         )
         .expect("valid action");
+    }
+
+    #[test]
+    fn pq_staking_identity_is_protocol_gated() {
+        let version = ProtocolFeature::ValidatorEpochKeys.protocol_version();
+        let mut action =
+            StakeAction { stake: Balance::from_near(10), public_key: PublicKey::ml_dsa_65_zero() };
+        assert!(validate_stake_action(&action, version - 1).is_err());
+        assert!(validate_stake_action(&action, version).is_ok());
+        action.public_key = PublicKey::empty(KeyType::SECP256K1);
+        assert!(validate_stake_action(&action, version).is_err());
     }
 
     #[test]
