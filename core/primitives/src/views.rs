@@ -13,7 +13,6 @@ use crate::action::{
     GlobalContractIdentifier, TransferToGasKeyAction, UniversalStateInitAction,
     UseGlobalContractAction, WithdrawFromGasKeyAction,
 };
-use crate::action::{EpochKeyAuthorization, StakeV2Action};
 use crate::bandwidth_scheduler::BandwidthRequests;
 use crate::block::{Block, BlockHeader, Tip};
 use crate::block_header::{BlockHeaderInnerLite, BlockHeaderInnerLiteV2};
@@ -1566,11 +1565,6 @@ pub enum ActionView {
         state_init: RawStateInit,
         deposit: Balance,
     } = 17,
-    StakeV2 {
-        stake: Balance,
-        public_key: PublicKey,
-        authorization: Option<EpochKeyAuthorization>,
-    } = 18,
 }
 
 impl ActionView {
@@ -1596,7 +1590,6 @@ impl ActionView {
             ActionView::CreateAccount
             | ActionView::DeployContract { .. }
             | ActionView::Stake { .. }
-            | ActionView::StakeV2 { .. }
             | ActionView::AddKey { .. }
             | ActionView::DeleteKey { .. }
             | ActionView::DeleteAccount { .. }
@@ -1633,11 +1626,6 @@ impl From<Action> for ActionView {
             Action::Stake(action) => {
                 ActionView::Stake { stake: action.stake, public_key: action.public_key }
             }
-            Action::StakeV2(action) => ActionView::StakeV2 {
-                stake: action.stake,
-                public_key: action.public_key,
-                authorization: action.authorization,
-            },
             Action::AddKey(action) => ActionView::AddKey {
                 public_key: action.public_key,
                 access_key: action.access_key.into(),
@@ -1709,9 +1697,6 @@ impl TryFrom<ActionView> for Action {
                 Action::function_call_with_deposit(method_name, args, gas, deposit)
             }
             ActionView::Transfer { deposit } => Action::Transfer(TransferAction { deposit }),
-            ActionView::StakeV2 { stake, public_key, authorization } => {
-                Action::StakeV2(Box::new(StakeV2Action { stake, public_key, authorization }))
-            }
             ActionView::Stake { stake, public_key } => {
                 Action::Stake(Box::new(StakeAction { stake, public_key }))
             }

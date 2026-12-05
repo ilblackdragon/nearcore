@@ -400,7 +400,6 @@ impl ReceiptPreparationPipeline {
                 // No handling for these.
                 Action::Transfer(_)
                 | Action::Stake(_)
-                | Action::StakeV2(_)
                 | Action::AddKey(_)
                 | Action::DeleteKey(_)
                 | Action::DeployGlobalContract(_)

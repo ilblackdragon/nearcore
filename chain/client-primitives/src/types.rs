@@ -8,6 +8,7 @@ use near_primitives::types::{
     AccountId, BlockHeight, BlockHeightDelta, BlockReference, EpochId, EpochReference,
     MaybeBlockId, ShardId, SpiceChunkId, TransactionOrReceiptId,
 };
+use near_primitives::validator_epoch_key::ValidatorEpochKeyCommitment;
 use near_primitives::views::{
     ChunkExecutionProofView, EpochSyncStatusView, ExecutionOutcomeWithIdView,
     LightClientBlockLiteView, QueryRequest, StateChangesRequestView, StateProofTarget,
@@ -584,6 +585,9 @@ impl From<near_chain_primitives::error::Error> for GetNextLightClientBlockError 
         }
     }
 }
+
+#[derive(Debug)]
+pub struct SubmitValidatorEpochKey(pub ValidatorEpochKeyCommitment);
 
 #[derive(Debug)]
 pub struct GetNetworkInfo {}

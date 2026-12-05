@@ -604,7 +604,6 @@ pub enum ActionsValidationError {
         number_of_nonces: u64,
         limit: u64,
     } = 31,
-    InvalidStakingIdentityKey = 32,
 }
 
 /// Describes the error for validating a receipt.
@@ -760,9 +759,6 @@ impl Display for ActionsValidationError {
                     "The length of the arguments {} exceeds the maximum allowed length {} in a FunctionCall action",
                     length, limit
                 )
-            }
-            ActionsValidationError::InvalidStakingIdentityKey => {
-                write!(f, "Validator identity must use a post-quantum key")
             }
             ActionsValidationError::UnsuitableStakingKey { public_key } => write!(
                 f,
@@ -1105,7 +1101,8 @@ pub enum ActionErrorKind {
         number_of_nonces: u64,
         limit: u64,
     } = 32,
-    InvalidValidatorEpochKey = 33,
+    /// A stake update must use the identity registered for this validator.
+    ValidatorStakingIdentityMismatch = 33,
 }
 
 impl From<ActionErrorKind> for ActionError {
@@ -1355,8 +1352,8 @@ impl Display for ActionErrorKind {
             ActionErrorKind::TriesToUnstake { account_id } => {
                 write!(f, "Account {:?} is not yet staked, but tries to unstake", account_id)
             }
-            ActionErrorKind::InvalidValidatorEpochKey => {
-                write!(f, "Invalid epoch key or authorization for the validator")
+            ActionErrorKind::ValidatorStakingIdentityMismatch => {
+                write!(f, "Staking public key differs from the enrolled validator identity")
             }
             ActionErrorKind::TriesToStake { account_id, stake, locked, balance } => write!(
                 f,

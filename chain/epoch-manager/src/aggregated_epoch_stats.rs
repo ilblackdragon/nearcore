@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, HashMap};
 #[derive(Clone, BorshSerialize, BorshDeserialize, Debug, serde::Serialize, ProtocolSchema)]
 pub enum AggregatedEpochStats {
     V1(AggregatedEpochStatsV1),
+    V2 { stats: AggregatedEpochStatsV1, commitments: BTreeMap<AccountId, ValidatorStake> },
 }
 
 impl AggregatedEpochStats {
@@ -24,51 +25,58 @@ impl AggregatedEpochStats {
         Self::V1(AggregatedEpochStatsV1::new(epoch_id, last_block_hash))
     }
 
+    pub fn commitment(&self, account: &AccountId) -> Option<&ValidatorStake> {
+        match self {
+            Self::V1(_) => None,
+            Self::V2 { commitments, .. } => commitments.get(account),
+        }
+    }
+
     pub fn block_tracker(&self) -> &HashMap<ValidatorId, ValidatorStats> {
         match self {
-            Self::V1(stats) => &stats.block_tracker,
+            Self::V1(stats) | Self::V2 { stats, .. } => &stats.block_tracker,
         }
     }
 
     pub fn chunk_production(&self) -> &HashMap<ShardId, HashMap<ValidatorId, ValidatorStats>> {
         match self {
-            Self::V1(stats) => &stats.chunk_production,
+            Self::V1(stats) | Self::V2 { stats, .. } => &stats.chunk_production,
         }
     }
 
     pub fn chunk_endorsement(&self) -> &HashMap<ValidatorId, ValidatorStats> {
         match self {
-            Self::V1(stats) => &stats.chunk_endorsement,
+            Self::V1(stats) | Self::V2 { stats, .. } => &stats.chunk_endorsement,
         }
     }
 
     pub fn chunk_endorsement_by_shard(&self) -> &HashMap<ShardId, ValidatorStats> {
         match self {
-            Self::V1(stats) => &stats.chunk_endorsement_by_shard,
+            Self::V1(stats) | Self::V2 { stats, .. } => &stats.chunk_endorsement_by_shard,
         }
     }
 
     pub fn version_tracker(&self) -> &HashMap<ValidatorId, ProtocolVersion> {
         match self {
-            Self::V1(stats) => &stats.version_tracker,
+            Self::V1(stats) | Self::V2 { stats, .. } => &stats.version_tracker,
         }
     }
 
     pub fn all_proposals(&self) -> &BTreeMap<AccountId, ValidatorStake> {
         match self {
-            Self::V1(stats) => &stats.all_proposals,
+            Self::V1(stats) | Self::V2 { stats, .. } => &stats.all_proposals,
         }
     }
 
     pub fn epoch_id(&self) -> &EpochId {
         match self {
-            Self::V1(stats) => &stats.epoch_id,
+            Self::V1(stats) | Self::V2 { stats, .. } => &stats.epoch_id,
         }
     }
 
     pub fn last_block_hash(&self) -> &CryptoHash {
         match self {
-            Self::V1(stats) => &stats.last_block_hash,
+            Self::V1(stats) | Self::V2 { stats, .. } => &stats.last_block_hash,
         }
     }
 
@@ -81,15 +89,27 @@ impl AggregatedEpochStats {
         prev_block_height: BlockHeight,
         chunk_producers: Option<&HashMap<ShardId, ValidatorId>>,
     ) {
-        match self {
-            Self::V1(stats) => stats.append_block(
-                block_info,
-                epoch_info,
-                shard_layout,
-                prev_block_height,
-                chunk_producers,
-            ),
+        let has_commitments = block_info.proposals_iter().any(|p| p.authorization().is_some());
+        if has_commitments && let Self::V1(stats) = self {
+            *self = Self::V2 { stats: stats.clone(), commitments: BTreeMap::new() };
         }
+        let stats = match self {
+            Self::V1(stats) => stats,
+            Self::V2 { stats, commitments } => {
+                for mut p in block_info.proposals_iter().filter(|p| p.authorization().is_some()) {
+                    p.clear_authorization();
+                    commitments.insert(p.account_id().clone(), p);
+                }
+                stats
+            }
+        };
+        stats.append_block(
+            block_info,
+            epoch_info,
+            shard_layout,
+            prev_block_height,
+            chunk_producers,
+        );
     }
 }
 
@@ -265,7 +285,7 @@ impl AggregatedEpochStatsV1 {
         self.version_tracker.insert(block_producer_id, *block_info.latest_protocol_version());
 
         // Step 4: update proposals
-        for proposal in block_info.proposals_iter() {
+        for proposal in block_info.proposals_iter().filter(|p| p.authorization().is_none()) {
             self.all_proposals.insert(proposal.account_id().clone(), proposal);
         }
 

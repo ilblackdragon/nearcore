@@ -19,8 +19,8 @@ use near_network::types::NetworkRequests;
 use near_o11y::testonly::init_test_logger;
 use near_parameters::{RuntimeConfig, RuntimeConfigStore};
 use near_primitives::action::{
-    Action, DeployContractAction, DeployGlobalContractAction, EpochKeyAuthorization,
-    GlobalContractDeployMode, GlobalContractIdentifier, StakeV2Action, TransferAction,
+    Action, DeployContractAction, DeployGlobalContractAction, GlobalContractDeployMode,
+    GlobalContractIdentifier, TransferAction,
 };
 use near_primitives::gas::Gas;
 use near_primitives::hash::CryptoHash;
@@ -39,7 +39,7 @@ use near_primitives::stateless_validation::partial_witness::{
 use near_primitives::test_utils::{create_test_signer, create_user_test_signer};
 use near_primitives::transaction::SignedTransaction;
 use near_primitives::trie_key::{TrieKey, col, trie_key_parsers};
-use near_primitives::types::{AccountId, Balance, EpochId, ShardId};
+use near_primitives::types::{AccountId, Balance, ShardId};
 use near_primitives::version::PROTOCOL_VERSION;
 use near_store::adapter::StoreAdapter;
 use near_store::{
@@ -939,26 +939,6 @@ fn test_forged_gas_key_refund_overflow_does_not_crash_target() {
             test_receipt(receiver, receiver, 0, ReceiptEnum::Action(fund_gas_key)),
             test_receipt(&system, receiver, 1, ReceiptEnum::Action(refund)),
         ]
-    });
-}
-
-#[test]
-#[cfg_attr(not(feature = "nightly"), ignore)]
-#[cfg_attr(feature = "protocol_feature_spice", ignore)]
-fn test_forged_validator_identity_key_is_rejected() {
-    run_forged_receipts_test(|producer, receiver, _| {
-        let classical = near_crypto::SecretKey::from_random(near_crypto::KeyType::ED25519);
-        let mut receipt = action_receipt(receiver, vec![]);
-        receipt.actions = vec![Action::StakeV2(Box::new(StakeV2Action {
-            stake: Balance::from_near(10),
-            public_key: classical.public_key(),
-            authorization: Some(EpochKeyAuthorization {
-                staking_key: classical.public_key(),
-                next_epoch_id: EpochId::default(),
-                signature: classical.sign(b"not a post-quantum identity"),
-            }),
-        }))];
-        vec![test_receipt(producer, receiver, 0, ReceiptEnum::Action(receipt))]
     });
 }
 

@@ -480,6 +480,10 @@ mod tests {
             &mut stake_change,
         );
         assert_eq!(selected[&rotating], renewed);
+        let mut fallback = previous;
+        assert!(!fallback.renew_retained_validator_keys(&HashMap::new()));
+        assert!(fallback.renew_retained_validator_keys(&selected));
+        assert_eq!(fallback.get_validator_by_account(&rotating), Some(renewed));
     }
 
     #[test]

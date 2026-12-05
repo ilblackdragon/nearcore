@@ -699,6 +699,8 @@ pub struct ClientConfig {
     pub version: Version,
     /// Chain id for status.
     pub chain_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub validator_epoch_key_dir: Option<PathBuf>,
     /// Listening rpc port for status.
     pub rpc_addr: Option<String>,
     /// Graceful shutdown at expected block height.

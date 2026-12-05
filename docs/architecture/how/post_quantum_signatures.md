@@ -315,28 +315,47 @@ These do not block stabilization and are tracked as follow-up work:
 
 ## Validator epoch keys
 
-The nightly `ValidatorEpochKeys` protocol feature adds the `StakeV2` action.
-An action with `authorization: None` uses classical staking. An action with
-an authorization registers or uses an ML-DSA-65 validator identity. This
-identity is separate from the account access key that submits the action.
-Once the identity is in the validator set, the validator must authorize
-renewals and explicit unstaking with that same identity. The identity is
-associated with validator membership. An account can register again after it
-leaves both the current and next validator sets.
+At nightly protocol version 160 the original `Stake { stake, public_key }`
+action (Borsh tag 4) accepts ML-DSA-65 as the validator identity. Ed25519
+selects classical staking. The existing contract staking host call accepts
+the same tagged key. A pool can change its balance or unstake with its
+registered identity in the action; normal staking-account permissions apply.
+An enrolled account can register a different identity after leaving the
+current and next validator sets.
 
-For an action submitted during epoch T, obtain the chain ID, the validator
-account ID, and the ID of epoch T+1. Generate a fresh VRF-compatible Ed25519
-key and use the identity key to sign the digest returned by
-`EpochKeyAuthorization::signing_hash`, including the proposed stake. The
-closing block of T defines the ID of T+2, so the authorization uses the
-already available T+1 ID and is valid for selection of T+2. Submit early
-enough for the stake proposal to reach the chain before selection. A
-transaction landing near the boundary may miss that selection.
+During epoch T, use the ID of T+1 to prepare an independent key for T+2:
 
-Epoch selection verifies the authorization and commits the selected Ed25519
-key and identity hash. Operators use the existing validator-key reload to
-activate the Ed25519 secret at the boundary. The ML-DSA secret can stay
-offline. A validator without a valid renewal leaves the producer and
-validator sets. If too many validators fail to renew, the network can stall
-at the epoch boundary because the legacy fallback would extend expired
-keys. Blocks, chunks, and finality continue to rely on Ed25519.
+```sh
+neard prepare-epoch-key --chain-id "$CHAIN_ID" --next-epoch-id "$NEXT_EPOCH_ID" \
+  --identity-key-file identity.json --epoch-key-dir epoch-keys > commitment.json
+```
+
+The command creates a private Ed25519 key file and prints only the public
+message. Retries for the same chain, identity and epoch reuse that file.
+Send the contents of `commitment.json` as the named JSON-RPC parameters of
+`EXPERIMENTAL_submit_validator_epoch_key` on an upgraded node.
+The RPC node validates the message and routes it to producers scheduled in the
+next four heights. A successful response acknowledges submission. Producers
+recheck it against their chosen parent before inclusion. A new candidate
+can submit as soon as a parent on that fork records its staking proposal.
+
+The signature covers the SHA-256 digest of the Borsh tuple
+`("NEAR_VALIDATOR_EPOCH_KEY_COMMITMENT_V1", chain_id, account_id, next_epoch_id, operational_public_key)`.
+The account's balance is determined by staking. Each header can append up to
+four messages after its chunk-derived proposals. Each uses the V2 record with
+zero balance, the full authorization and the hash of the tagged identity key.
+A fork accepts one commitment per registered account per selection epoch.
+Selection combines the latest stake with the authorized Ed25519 key and
+retains the identity hash. The full signature is omitted from the selected set.
+
+Set `validator_epoch_key_dir` in the validator's config to the directory
+containing its prepared operational files. The validator loads the selected
+signer at startup and at the epoch boundary, checking its account and public
+key against the epoch record. The configured validator key identifies the
+node's account. Store the ML-DSA identity separately. Without this directory,
+the operator can activate keys using the existing validator-key reload.
+Keep committed keys available across restarts until their duties finish. Delete retired
+secrets according to the operator's storage policy. A missed renewal excludes
+the account from selection. When too few eligible validators remain to form
+a set, epoch finalization can stall. Block signatures, finality and the
+Ristretto randomness beacon retain their classical security assumptions.

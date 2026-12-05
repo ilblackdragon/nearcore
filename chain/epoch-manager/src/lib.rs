@@ -919,34 +919,58 @@ impl EpochManager {
         // Kickout unstaked validators.
         let use_epoch_keys =
             ProtocolFeature::ValidatorEpochKeys.enabled(epoch_info.protocol_version());
-        for (account_id, proposal) in aggregator.all_proposals() {
-            if use_epoch_keys {
-                let previous = next_epoch_info.get_validator_by_account(account_id).or_else(|| {
-                    epoch_info
-                        .get_validator_by_account(account_id)
-                        .filter(|validator| validator.staking_key_hash().is_some())
-                });
-                if !proposal.valid_epoch_key(
-                    self.config.chain_id(),
-                    &next_epoch_id,
-                    previous.as_ref(),
-                ) {
+        // Stake comes exclusively from runtime proposals or the selected set. A
+        // commitment supplies an operational key, never a balance.
+        let mut candidates = aggregator.all_proposals().clone();
+        if use_epoch_keys {
+            // A chunk proposal may reach the header after the epoch in which
+            // the runtime checked it. Enforce identity continuity at selection.
+            candidates.retain(|account, proposal| {
+                let previous = next_epoch_info
+                    .get_validator_by_account(account)
+                    .or_else(|| epoch_info.get_validator_by_account(account));
+                previous
+                    .and_then(|v| v.staking_key_hash())
+                    .is_none_or(|identity| proposal.registered_identity() == Some(identity))
+            });
+            for previous in next_epoch_info.validators_iter() {
+                if previous.staking_key_hash().is_some() {
+                    candidates.entry(previous.account_id().clone()).or_insert(previous);
+                }
+            }
+        }
+        for (account_id, mut proposal) in candidates {
+            if let Some(identity) = proposal.registered_identity() {
+                if !use_epoch_keys {
                     continue;
                 }
-            } else if proposal.staking_key_hash().is_some() {
-                continue;
+                let previous = next_epoch_info.get_validator_by_account(&account_id);
+                if let Some(key) = aggregator.commitment(&account_id)
+                    && key.staking_key_hash() == Some(identity)
+                    && previous.as_ref().is_none_or(|prev| prev.public_key() != key.public_key())
+                    && !proposal.stake().is_zero()
+                {
+                    let stake = proposal.stake();
+                    proposal = key.clone();
+                    *proposal.stake_mut() = stake;
+                } else {
+                    // Unstake or no usable key. Never pass the identity key to
+                    // block signing, VRF verification or the legacy carry-over.
+                    validator_kickout.insert(account_id, ValidatorKickoutReason::Unstaked);
+                    *proposal.stake_mut() = Balance::ZERO;
+                    proposals.push(proposal);
+                    continue;
+                }
             }
             if proposal.stake().is_zero()
                 && !next_epoch_info
                     .stake_change()
-                    .get(account_id)
+                    .get(&account_id)
                     .unwrap_or(&Balance::ZERO)
                     .is_zero()
             {
-                validator_kickout.insert(account_id.clone(), ValidatorKickoutReason::Unstaked);
+                validator_kickout.insert(account_id, ValidatorKickoutReason::Unstaked);
             }
-            let mut proposal = proposal.clone();
-            proposal.clear_authorization();
             proposals.push(proposal);
         }
 
@@ -1211,11 +1235,13 @@ impl EpochManager {
         let strategy = AssignmentStrategy::select(&next_shard_layout, &next_next_shard_layout);
         RESHARDING_ASSIGNMENT_STRATEGY.with_label_values(&[strategy.metrics_label()]).inc();
 
-        // The legacy fallback may copy the previous epoch's producer set. A validator
-        // with an expiring key can never retain that key through this fallback.
-        let has_expiring_keys = next_epoch_info
-            .validators_iter()
-            .any(|validator| validator.staking_key_hash().is_some());
+        // A fallback that retains the previous settlement still needs a new
+        // operational key for each enrolled validator it retains.
+        let renewed: HashMap<_, _> = all_proposals
+            .iter()
+            .filter(|p| p.staking_key_hash().is_some() && !p.stake().is_zero())
+            .map(|p| (p.account_id().clone(), p.clone()))
+            .collect();
         let next_next_epoch_info = match proposals_to_epoch_info(
             &next_next_epoch_config,
             rng_seed,
@@ -1230,19 +1256,16 @@ impl EpochManager {
             last_resharding,
         ) {
             Ok(next_next_epoch_info) => next_next_epoch_info,
-            Err(EpochError::ThresholdError { stake_sum, num_seats }) if !has_expiring_keys => {
-                tracing::warn!(target: "epoch_manager", %stake_sum, %num_seats, "not enough stake for required number of seats (all validators tried to unstake?)");
-                let mut epoch_info = EpochInfo::clone(&next_epoch_info);
-                *epoch_info.epoch_height_mut() += 1;
-                epoch_info
-            }
-            Err(EpochError::NotEnoughValidators { num_validators, num_shards })
-                if !has_expiring_keys =>
-            {
-                tracing::warn!(target: "epoch_manager", %num_validators, %num_shards, "not enough validators for required number of shards (all validators tried to unstake?)");
-                let mut epoch_info = EpochInfo::clone(&next_epoch_info);
-                *epoch_info.epoch_height_mut() += 1;
-                epoch_info
+            Err(
+                err @ (EpochError::ThresholdError { .. } | EpochError::NotEnoughValidators { .. }),
+            ) => {
+                let mut fallback = EpochInfo::clone(&next_epoch_info);
+                if !fallback.renew_retained_validator_keys(&renewed) {
+                    return Err(err);
+                }
+                tracing::warn!(target: "epoch_manager", %err, "retaining previous settlement with renewed operational keys");
+                *fallback.epoch_height_mut() += 1;
+                fallback
             }
             Err(err) => return Err(err),
         };

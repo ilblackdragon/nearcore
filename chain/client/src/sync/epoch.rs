@@ -466,6 +466,13 @@ impl EpochSync {
         use_versioned_bp_hash_format: bool,
         prev_epoch_next_bp_hash: &CryptoHash,
     ) -> bool {
+        // The historical unversioned encoding commits only the V1 fields.
+        // A V2 identity cannot be authenticated by such a producer hash.
+        if !use_versioned_bp_hash_format
+            && block_producers.iter().any(|v| v.staking_key_hash().is_some())
+        {
+            return false;
+        }
         let bp_hash =
             compute_bp_hash_from_validator_stakes(block_producers, use_versioned_bp_hash_format);
         bp_hash == *prev_epoch_next_bp_hash

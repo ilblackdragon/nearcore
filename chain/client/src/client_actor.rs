@@ -6,6 +6,8 @@
 //! <https://github.com/near/nearcore/issues/7899>
 
 pub use crate::chunk_producer::AdvProduceChunksMode;
+use near_primitives::validator_epoch_key::ValidatorEpochKeyCommitment;
+
 use crate::client::AdvProduceBlocksMode;
 use crate::client::{CatchupState, Client, EPOCH_START_INFO_BLOCKS};
 use crate::config_updater::ConfigUpdater;
@@ -434,6 +436,9 @@ impl ClientActor {
         spice_data_distributor_sender: Sender<ProcessedBlock>,
         spice_core_writer_sender: Sender<ProcessedBlock>,
     ) -> Result<Self, Error> {
+        if client.config.validator_epoch_key_dir.is_some() {
+            client.activate_epoch_key(&client.chain.head()?.last_block_hash)?;
+        }
         if let Some(vs) = &client.validator_signer.get() {
             tracing::info!(target: "client", validator_id = %vs.validator_id(), "starting validator node");
             check_validator_tracked_shards(&client, vs.validator_id())?;
@@ -953,6 +958,23 @@ fn make_known_producer(
         account_id: from.account_id,
         addr: from.addr,
         next_hops: from.next_hops,
+    }
+}
+
+impl Handler<ValidatorEpochKeyCommitment, Result<(), String>> for ClientActor {
+    fn handle(&mut self, msg: ValidatorEpochKeyCommitment) -> Result<(), String> {
+        self.client.queue_epoch_key(msg)
+    }
+}
+
+impl Handler<near_client_primitives::types::SubmitValidatorEpochKey, Result<(), String>>
+    for ClientActor
+{
+    fn handle(
+        &mut self,
+        msg: near_client_primitives::types::SubmitValidatorEpochKey,
+    ) -> Result<(), String> {
+        self.client.submit_epoch_key(msg.0)
     }
 }
 

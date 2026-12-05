@@ -38,6 +38,7 @@ use near_primitives::stateless_validation::partial_witness::VersionedPartialEnco
 use near_primitives::stateless_validation::state_witness::ChunkStateWitnessAck;
 use near_primitives::transaction::TransactionEnvelope;
 use near_primitives::types::{AccountId, BlockHeight, EpochHeight, ShardId};
+use near_primitives::validator_epoch_key::ValidatorEpochKeyCommitment;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 use std::net::SocketAddr;
@@ -285,6 +286,8 @@ pub enum NetworkRequests {
     PartialEncodedChunkForward { account_id: AccountId, forward: PartialEncodedChunkForwardMsg },
     /// Valid transaction but since we are not validators we send this transaction to current validators.
     ForwardTx(AccountId, TransactionEnvelope),
+    /// Relay a signed epoch-key commitment to a scheduled block producer.
+    ValidatorEpochKey(AccountId, ValidatorEpochKeyCommitment),
     /// Query transaction status
     TxStatus(AccountId, AccountId, CryptoHash),
     /// Acknowledgement to a chunk's state witness, sent back to the originating chunk producer.

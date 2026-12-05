@@ -359,7 +359,7 @@ fn map_action(action: &Action) -> ActionType {
         Action::DeployContract(_) => ActionType::DeployContract,
         Action::FunctionCall(_) => ActionType::FunctionCall,
         Action::Transfer(_) => ActionType::Transfer,
-        Action::Stake(_) | Action::StakeV2(_) => ActionType::Stake,
+        Action::Stake(_) => ActionType::Stake,
         Action::AddKey(_) => ActionType::AddKey,
         Action::DeleteKey(_) => ActionType::DeleteKey,
         Action::DeleteAccount(_) => ActionType::DeleteAccount,

@@ -1,6 +1,8 @@
 #![doc = include_str!("../README.md")]
 
 pub use api::{RpcFrom, RpcInto, RpcRequest};
+use near_primitives::validator_epoch_key::ValidatorEpochKeyCommitment;
+
 use axum::Router;
 use axum::extract::{Json, Path, Query as AxumQuery, State};
 use axum::http::HeaderValue;
@@ -450,6 +452,7 @@ pub struct ProcessTxSenderForRpc(
 
 #[derive(Clone, near_async::MultiSend, near_async::MultiSenderFrom)]
 pub struct ClientSenderForRpc(
+    AsyncSender<near_client_primitives::types::SubmitValidatorEpochKey, Result<(), String>>,
     AsyncSender<DebugStatus, Result<DebugStatusResponse, StatusError>>,
     AsyncSender<SpanWrapped<GetClientConfig>, Result<ClientConfig, GetClientConfigError>>,
     AsyncSender<SpanWrapped<GetNetworkInfo>, Result<NetworkInfoResponse, String>>,
@@ -730,6 +733,10 @@ impl JsonRpcHandler {
                 process_method_call(request, |params| self.next_light_client_block(params)).await
             }
             "network_info" => process_method_call(request, |_params: ()| self.network_info()).await,
+            "EXPERIMENTAL_submit_validator_epoch_key" => {
+                process_method_call(request, |message| self.submit_validator_epoch_key(message))
+                    .await
+            }
             "send_tx" => process_method_call(request, |params| self.send_tx(params)).await,
             "status" => process_method_call(request, |_params: ()| self.status()).await,
             "tx" => {
@@ -920,6 +927,17 @@ impl JsonRpcHandler {
             "adv_check_store" => self.adv_check_store(request.params).await,
             _ => return Err(request),
         })
+    }
+
+    async fn submit_validator_epoch_key(
+        &self,
+        message: ValidatorEpochKeyCommitment,
+    ) -> Result<(), RpcError> {
+        self.client_sender
+            .send_async(near_client_primitives::types::SubmitValidatorEpochKey(message))
+            .await
+            .map_err(|err| RpcError::new_internal_error(None, err.to_string()))?
+            .map_err(RpcError::invalid_params)
     }
 
     async fn client_send<M, R, F, E>(&self, msg: M) -> Result<R, E>

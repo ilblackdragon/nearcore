@@ -6,6 +6,7 @@ use near_jsonrpc_primitives::types::validator::{
     RpcValidatorError, RpcValidatorRequest, RpcValidatorsOrderedRequest,
 };
 use near_primitives::types::EpochReference;
+use near_primitives::validator_epoch_key::ValidatorEpochKeyCommitment;
 use serde_json::Value;
 
 impl RpcRequest for RpcValidatorRequest {
@@ -104,5 +105,11 @@ mod tests {
             result.unwrap(),
             RpcValidatorRequest { epoch_reference: EpochReference::EpochId(EpochId(epoch_id)) }
         );
+    }
+}
+
+impl RpcRequest for ValidatorEpochKeyCommitment {
+    fn parse(value: Value) -> Result<Self, RpcParseError> {
+        Params::parse(value)
     }
 }

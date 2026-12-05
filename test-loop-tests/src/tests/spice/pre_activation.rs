@@ -130,6 +130,7 @@ fn is_spice_request(request: &NetworkRequests) -> bool {
         | NetworkRequests::ChunkContractAccesses { .. }
         | NetworkRequests::ContractCodeRequest { .. }
         | NetworkRequests::ContractCodeResponse { .. }
+        | NetworkRequests::ValidatorEpochKey(..)
         | NetworkRequests::PartialEncodedContractDeploys { .. } => false,
     }
 }

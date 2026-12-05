@@ -1252,6 +1252,7 @@ impl TestBlockBuilder {
             None,
             None,
             spice_info,
+            vec![],
         );
         if let Some(ts) = self.timestamp_nanos {
             block.mut_header().set_timestamp(ts);

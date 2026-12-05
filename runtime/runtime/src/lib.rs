@@ -897,31 +897,7 @@ impl Runtime {
                     account.as_mut().expect(EXPECT_ACCOUNT_EXISTS),
                     &mut result,
                     account_id,
-                    ValidatorStake::new(account_id.clone(), stake.public_key.clone(), stake.stake),
-                    apply_state,
-                    epoch_info_provider,
-                )?;
-            }
-            Action::StakeV2(stake) => {
-                metrics::ACTION_CALLED_COUNT.stake.inc();
-                let proposal = match &stake.authorization {
-                    Some(authorization) => ValidatorStake::new_with_authorization(
-                        account_id.clone(),
-                        stake.public_key.clone(),
-                        stake.stake,
-                        authorization.clone(),
-                    ),
-                    None => ValidatorStake::new(
-                        account_id.clone(),
-                        stake.public_key.clone(),
-                        stake.stake,
-                    ),
-                };
-                action_stake(
-                    account.as_mut().expect(EXPECT_ACCOUNT_EXISTS),
-                    &mut result,
-                    account_id,
-                    proposal,
+                    stake,
                     apply_state,
                     epoch_info_provider,
                 )?;

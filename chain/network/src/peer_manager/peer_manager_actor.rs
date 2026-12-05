@@ -1294,6 +1294,15 @@ impl PeerManagerActor {
                     NetworkResponses::RouteNotFound
                 }
             }
+            NetworkRequests::ValidatorEpochKey(target, key) => {
+                self.state.send_message_to_account(
+                    &self.clock,
+                    &target,
+                    T2MessageBody::ValidatorEpochKey(key).into(),
+                    &*self.transport,
+                );
+                NetworkResponses::NoResponse
+            }
             NetworkRequests::ForwardTx(account_id, tx) => {
                 if self.state.send_message_to_account(
                     &self.clock,

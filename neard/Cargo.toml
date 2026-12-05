@@ -36,6 +36,8 @@ near-client.workspace = true
 near-cloud-archive-tool.workspace = true
 near-cold-store-tool.workspace = true
 near-config-utils.workspace = true
+near-crypto = { workspace = true, features = ["rand"] }
+tempfile.workspace = true
 near-database-tool.workspace = true
 near-dyn-configs.workspace = true
 near-flat-storage.workspace = true

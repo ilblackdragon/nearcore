@@ -17,6 +17,7 @@ use near_primitives::state_sync::{PartOrHeader, StateRequestAck};
 use near_primitives::stateless_validation::chunk_endorsement::ChunkEndorsement;
 use near_primitives::transaction::TransactionEnvelope;
 use near_primitives::types::{AccountId, ShardId};
+use near_primitives::validator_epoch_key::ValidatorEpochKeyCommitment;
 use near_primitives::views::FinalExecutionOutcomeView;
 use std::sync::Arc;
 
@@ -198,6 +199,7 @@ pub struct ClientSenderForNetwork {
     pub tx_status_response: AsyncSender<TxStatusResponse, ()>,
     pub transaction: AsyncSender<ProcessTxRequest, ProcessTxResponse>,
     pub state_request_update: AsyncSender<SpanWrapped<StateRequestUpdateMessage>, ()>,
+    pub validator_epoch_key: AsyncSender<ValidatorEpochKeyCommitment, Result<(), String>>,
     pub block_approval: AsyncSender<SpanWrapped<BlockApproval>, ()>,
     pub block_request: AsyncSender<BlockRequest, Option<Arc<Block>>>,
     pub block_headers_request: AsyncSender<BlockHeadersRequest, Option<Vec<Arc<BlockHeader>>>>,

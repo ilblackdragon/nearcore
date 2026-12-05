@@ -2,17 +2,15 @@ pub mod delegate;
 
 // This type used to be defined here, then moved to core primitives to give access to the vm
 // runtime. Reexporting it here avoids breakage on depending crates.
-use crate::types::EpochId;
 use crate::{
     deterministic_account_id::DeterministicAccountStateInit,
     trie_key::GlobalContractCodeIdentifier,
     universal_state_init::{RawStateInit, UniversalStateInit, state_init_counts},
 };
 use borsh::{BorshDeserialize, BorshSerialize};
-use near_crypto::{PublicKey, Signature};
+use near_crypto::PublicKey;
 use near_primitives_core::account::AccessKey;
 pub use near_primitives_core::global_contract::GlobalContractIdentifier;
-use near_primitives_core::hash::CryptoHash;
 use near_primitives_core::types::{AccountId, Balance, Gas};
 use near_schema_checker_lib::ProtocolSchema;
 use serde_with::base64::Base64;
@@ -296,85 +294,8 @@ impl fmt::Debug for FunctionCallAction {
 pub struct StakeAction {
     /// Amount of tokens to stake.
     pub stake: Balance,
-    /// Validator key which will be used to sign transactions on behalf of signer_id
+    /// Classical consensus key, or a post-quantum identity after ValidatorEpochKeys activation.
     pub public_key: PublicKey,
-}
-
-/// Stakes tokens and optionally registers or uses an offline validator identity.
-#[derive(
-    BorshSerialize,
-    BorshDeserialize,
-    PartialEq,
-    Eq,
-    Clone,
-    Debug,
-    serde::Serialize,
-    serde::Deserialize,
-    ProtocolSchema,
-)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-pub struct StakeV2Action {
-    pub stake: Balance,
-    /// The consensus key, currently restricted to VRF-compatible Ed25519.
-    pub public_key: PublicKey,
-    pub authorization: Option<EpochKeyAuthorization>,
-}
-
-/// Authorizes the key for the epoch after `next_epoch_id`.
-#[derive(
-    BorshSerialize,
-    BorshDeserialize,
-    PartialEq,
-    Eq,
-    Clone,
-    Debug,
-    serde::Serialize,
-    serde::Deserialize,
-    ProtocolSchema,
-)]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-pub struct EpochKeyAuthorization {
-    pub staking_key: PublicKey,
-    pub next_epoch_id: EpochId,
-    pub signature: Signature,
-}
-
-impl EpochKeyAuthorization {
-    pub fn signing_hash(
-        chain_id: &str,
-        account_id: &AccountId,
-        next_epoch_id: &EpochId,
-        public_key: &PublicKey,
-        stake: Balance,
-    ) -> CryptoHash {
-        CryptoHash::hash_borsh((
-            "NEAR_VALIDATOR_EPOCH_KEY_V1",
-            chain_id,
-            account_id,
-            next_epoch_id,
-            public_key,
-            stake,
-        ))
-    }
-
-    pub fn verify(
-        &self,
-        chain_id: &str,
-        account_id: &AccountId,
-        public_key: &PublicKey,
-        stake: Balance,
-    ) -> bool {
-        self.staking_key.key_type().is_post_quantum()
-            && self.signature.verify(
-                Self::signing_hash(chain_id, account_id, &self.next_epoch_id, public_key, stake)
-                    .as_ref(),
-                &self.staking_key,
-            )
-    }
-
-    pub fn identity(&self) -> CryptoHash {
-        CryptoHash::hash_borsh(&self.staking_key)
-    }
 }
 
 #[derive(
@@ -473,7 +394,6 @@ pub enum Action {
     /// Meta transaction carrying a `DelegateActionV2`, which supports gas keys.
     DelegateV2(Box<delegate::VersionedSignedDelegateAction>) = 14,
     UniversalStateInit(Box<UniversalStateInitAction>) = 15,
-    StakeV2(Box<StakeV2Action>) = 16,
 }
 
 const _: () = assert!(
@@ -519,7 +439,6 @@ impl Action {
             | Action::FunctionCall(_)
             | Action::Transfer(_)
             | Action::Stake(_)
-            | Action::StakeV2(_)
             | Action::AddKey(_)
             | Action::DeleteKey(_)
             | Action::DeleteAccount(_)
@@ -579,13 +498,6 @@ impl Action {
                 }),
             // Each of these carries a single pubkey.
             Action::Stake(a) => a.public_key.key_type().is_post_quantum(),
-            Action::StakeV2(a) => {
-                a.public_key.key_type().is_post_quantum()
-                    || a.authorization.as_ref().is_some_and(|authorization| {
-                        authorization.staking_key.key_type().is_post_quantum()
-                            || authorization.signature.key_type().is_post_quantum()
-                    })
-            }
             Action::AddKey(a) => a.public_key.key_type().is_post_quantum(),
             Action::DeleteKey(a) => a.public_key.key_type().is_post_quantum(),
             Action::TransferToGasKey(a) => a.public_key.key_type().is_post_quantum(),
@@ -657,7 +569,6 @@ impl Action {
             | Action::FunctionCall(_)
             | Action::Transfer(_)
             | Action::Stake(_)
-            | Action::StakeV2(_)
             | Action::AddKey(_)
             | Action::DeleteKey(_)
             | Action::DeleteAccount(_)
@@ -698,7 +609,6 @@ impl Action {
             | Action::FunctionCall(_)
             | Action::Transfer(_)
             | Action::Stake(_)
-            | Action::StakeV2(_)
             | Action::DeleteKey(_)
             | Action::DeleteAccount(_)
             | Action::DeployGlobalContract(_)
@@ -798,75 +708,5 @@ impl From<TransferToGasKeyAction> for Action {
 impl From<WithdrawFromGasKeyAction> for Action {
     fn from(action: WithdrawFromGasKeyAction) -> Self {
         Self::WithdrawFromGasKey(Box::new(action))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::types::validator_stake::ValidatorStake;
-    use crate::views::validator_stake_view::ValidatorStakeView;
-    use near_crypto::{KeyType, SecretKey};
-
-    #[test]
-    fn validator_epoch_key_authorization_binds_identity_and_epoch() {
-        let account_id: AccountId = "validator.near".parse().unwrap();
-        let next_epoch_id = EpochId(CryptoHash::hash_bytes(b"next epoch"));
-        let previous_epoch_id = EpochId(CryptoHash::hash_bytes(b"previous epoch"));
-        let identity = SecretKey::from_random(KeyType::MLDSA65);
-        let unrelated_identity = SecretKey::from_random(KeyType::MLDSA65);
-        let old_key = SecretKey::from_random(KeyType::ED25519);
-        let new_key = SecretKey::from_random(KeyType::ED25519);
-        let stake = Balance::from_near(100);
-        let make_proposal = |identity: &SecretKey, public_key: PublicKey, epoch_id: EpochId| {
-            let digest = EpochKeyAuthorization::signing_hash(
-                "localnet",
-                &account_id,
-                &epoch_id,
-                &public_key,
-                stake,
-            );
-            ValidatorStake::new_with_authorization(
-                account_id.clone(),
-                public_key,
-                stake,
-                EpochKeyAuthorization {
-                    staking_key: identity.public_key(),
-                    next_epoch_id: epoch_id,
-                    signature: identity.sign(digest.as_ref()),
-                },
-            )
-        };
-
-        let mut active = make_proposal(&identity, old_key.public_key(), previous_epoch_id);
-        assert!(active.valid_epoch_key("localnet", &previous_epoch_id, None));
-        active.clear_authorization();
-        let active_view: ValidatorStakeView = active.clone().into();
-        assert_eq!(active_view.into_validator_stake(), active);
-        let proposal = make_proposal(&identity, new_key.public_key(), next_epoch_id);
-        assert!(proposal.valid_epoch_key("localnet", &next_epoch_id, Some(&active)));
-        assert!(!proposal.valid_epoch_key("othernet", &next_epoch_id, Some(&active)));
-        assert!(!proposal.valid_epoch_key("localnet", &previous_epoch_id, Some(&active)));
-        assert!(
-            !make_proposal(&unrelated_identity, new_key.public_key(), next_epoch_id)
-                .valid_epoch_key("localnet", &next_epoch_id, Some(&active))
-        );
-        assert!(!make_proposal(&identity, old_key.public_key(), next_epoch_id).valid_epoch_key(
-            "localnet",
-            &next_epoch_id,
-            Some(&active)
-        ));
-
-        let mut modified = proposal.clone();
-        *modified.stake_mut() = Balance::from_near(90);
-        assert!(!modified.valid_epoch_key("localnet", &next_epoch_id, Some(&active)));
-        let legacy = ValidatorStake::new(account_id, new_key.public_key(), stake);
-        assert!(legacy.valid_epoch_key("localnet", &next_epoch_id, None));
-        assert!(!legacy.valid_epoch_key("localnet", &next_epoch_id, Some(&active)));
-
-        let message = b"consensus payload";
-        let signature = new_key.sign(message);
-        assert!(signature.verify(message, proposal.public_key()));
-        assert!(!signature.verify(message, active.public_key()));
     }
 }

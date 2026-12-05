@@ -1,13 +1,13 @@
 use self::chunk_extra::ChunkExtra;
 use self::validator_stake::ValidatorStake;
 use crate::account::{AccessKey, Account};
-use crate::action::EpochKeyAuthorization;
 use crate::errors::EpochError;
 use crate::hash::CryptoHash;
 use crate::merkle::merklize;
 use crate::shard_layout::ShardLayout;
 use crate::spice::chunk_endorsement::SpiceStoredVerifiedEndorsement;
 use crate::trie_key::TrieKey;
+use crate::validator_epoch_key::EpochKeyAuthorization;
 use borsh::{BorshDeserialize, BorshSerialize};
 pub use chunk_validator_stats::ChunkStats;
 use near_crypto::{PublicKey, PublicKeyHandle};
@@ -589,9 +589,9 @@ pub struct ApprovalStake {
 pub mod validator_stake {
     pub use super::ValidatorStakeV1;
     pub use super::ValidatorStakeV2;
-    use crate::action::EpochKeyAuthorization;
     use crate::hash::CryptoHash;
     use crate::types::{ApprovalStake, EpochId};
+    use crate::validator_epoch_key::EpochKeyAuthorization;
     use borsh::{BorshDeserialize, BorshSerialize};
     use near_crypto::{KeyType, PublicKey};
     use near_primitives_core::types::{AccountId, Balance};
@@ -681,21 +681,6 @@ pub mod validator_stake {
             Self::new_v1(account_id, PublicKey::empty(KeyType::ED25519), Balance::ZERO)
         }
 
-        pub fn new_with_authorization(
-            account_id: AccountId,
-            public_key: PublicKey,
-            stake: Balance,
-            authorization: EpochKeyAuthorization,
-        ) -> Self {
-            Self::V2(ValidatorStakeV2 {
-                account_id,
-                public_key,
-                stake,
-                staking_key_hash: authorization.identity(),
-                authorization: Some(Box::new(authorization)),
-            })
-        }
-
         pub fn staking_key_hash(&self) -> Option<CryptoHash> {
             match self {
                 Self::V1(_) => None,
@@ -710,30 +695,24 @@ pub mod validator_stake {
             }
         }
 
-        /// Check a proposal before it can replace a validator's epoch key.
-        pub fn valid_epoch_key(
-            &self,
-            chain_id: &str,
-            next_epoch_id: &EpochId,
-            previous: Option<&Self>,
-        ) -> bool {
-            let previous_identity = previous.and_then(Self::staking_key_hash);
-            let Some(authorization) = self.authorization() else {
-                return self.staking_key_hash().is_none() && previous_identity.is_none();
-            };
-            let identity = authorization.identity();
-            &authorization.next_epoch_id == next_epoch_id
-                && self.staking_key_hash() == Some(identity)
-                && previous_identity.is_none_or(|previous| previous == identity)
-                && (self.stake().is_zero()
-                    || previous.is_none_or(|previous| previous.public_key() != self.public_key()))
-                && near_crypto::key_conversion::is_valid_staking_key(self.public_key())
-                && authorization.verify(
-                    chain_id,
-                    self.account_id(),
-                    self.public_key(),
-                    self.stake(),
-                )
+        /// Check the standalone message before accepting it in a block header.
+        pub fn valid_commitment(&self, chain_id: &str, next_epoch_id: &EpochId) -> bool {
+            self.authorization().is_some_and(|auth| {
+                self.stake().is_zero()
+                    && &auth.next_epoch_id == next_epoch_id
+                    && self.staking_key_hash() == Some(auth.identity())
+                    && near_crypto::key_conversion::is_valid_staking_key(self.public_key())
+                    && auth.verify(chain_id, self.account_id(), self.public_key())
+            })
+        }
+
+        pub fn registered_identity(&self) -> Option<CryptoHash> {
+            self.staking_key_hash().or_else(|| {
+                self.public_key()
+                    .key_type()
+                    .is_post_quantum()
+                    .then(|| CryptoHash::hash_borsh(self.public_key()))
+            })
         }
 
         pub fn clear_authorization(&mut self) {
@@ -901,7 +880,8 @@ pub struct ValidatorStakeV2 {
     pub public_key: PublicKey,
     pub stake: Balance,
     pub staking_key_hash: CryptoHash,
-    /// Included in proposals, then removed from the selected epoch set.
+    /// Present on a standalone block-header commitment with zero stake.
+    /// Selected epoch records retain only the identity hash and operational key.
     pub authorization: Option<Box<EpochKeyAuthorization>>,
 }
 

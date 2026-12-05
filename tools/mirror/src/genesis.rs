@@ -91,7 +91,7 @@ fn map_action(
             map_delegate_action((&delegate.delegate_action).into(), secret, default_key, resign)
         }
         // We don't want to mess with the set of validators in the target chain
-        Action::Stake(_) | Action::StakeV2(_) => None,
+        Action::Stake(_) => None,
         _ => Some(action.clone()),
     }
 }

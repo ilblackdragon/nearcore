@@ -94,11 +94,12 @@ fn test_validator_key_mismatch_after_on_chain_rotation() {
 
 #[test]
 #[cfg_attr(not(feature = "nightly"), ignore)]
-#[cfg_attr(feature = "protocol_feature_spice", ignore)]
 fn test_ml_dsa_epoch_key_is_used_for_blocks_and_chunks() {
     use near_crypto::SecretKey;
-    use near_primitives::action::{EpochKeyAuthorization, StakeV2Action};
-    use near_primitives::version::ProtocolFeature;
+    use near_primitives::validator_epoch_key::{
+        EpochKeyAuthorization, ValidatorEpochKeyCommitment,
+    };
+    use near_primitives::version::PROTOCOL_VERSION;
 
     init_test_logger();
 
@@ -123,7 +124,7 @@ fn test_ml_dsa_epoch_key_is_used_for_blocks_and_chunks() {
         .add_non_validator_client(rotating)
         .add_user_account(rotating, TESTING_INIT_BALANCE)
         .epoch_length(20)
-        .protocol_version(ProtocolFeature::ValidatorEpochKeys.protocol_version())
+        .protocol_version(PROTOCOL_VERSION)
         .build();
     env.node_mut(2).client_actor().client.validator_signer.update(Some(Arc::clone(&ed25519)));
 
@@ -131,28 +132,37 @@ fn test_ml_dsa_epoch_key_is_used_for_blocks_and_chunks() {
     let epoch_manager = node.client().epoch_manager.clone();
     let next_epoch_id = node.head().next_epoch_id;
     let public_key = ed25519.public_key();
-    let chain_id = &node.client().config.chain_id;
-    let digest = EpochKeyAuthorization::signing_hash(
-        chain_id,
-        rotating,
-        &next_epoch_id,
-        &public_key,
-        TESTING_INIT_STAKE,
-    );
+    let chain_id = env.shared_state.genesis.config.chain_id.clone();
+    let digest =
+        EpochKeyAuthorization::signing_hash(&chain_id, rotating, &next_epoch_id, &public_key);
     let tx = node.tx_from_actions(
         rotating,
         rotating,
-        vec![Action::StakeV2(Box::new(StakeV2Action {
+        vec![Action::Stake(Box::new(StakeAction {
             stake: TESTING_INIT_STAKE,
-            public_key: public_key.clone(),
-            authorization: Some(EpochKeyAuthorization {
-                staking_key: identity.public_key(),
-                next_epoch_id,
-                signature: identity.sign(digest.as_ref()),
-            }),
+            public_key: identity.public_key(),
         }))],
     );
+    let commitment = ValidatorEpochKeyCommitment {
+        account_id: rotating.clone(),
+        public_key: public_key.clone(),
+        authorization: EpochKeyAuthorization {
+            staking_key: identity.public_key(),
+            next_epoch_id,
+            signature: identity.sign(digest.as_ref()),
+        },
+    };
     env.node_runner(0).run_tx(tx, Duration::seconds(5));
+    let candidate = commitment.clone().into();
+    env.node_runner(2).run_until(
+        |node| {
+            epoch_manager
+                .accepts_epoch_key(&node.head().last_block_hash, &candidate)
+                .unwrap_or(false)
+        },
+        Duration::seconds(10),
+    );
+    env.node_mut(2).client_actor().client.submit_epoch_key(commitment).unwrap();
     env.node_runner(0).run_until_new_epoch();
     assert_eq!(env.node(0).head().epoch_id, next_epoch_id);
     let target = env.node(0).head().next_epoch_id;
@@ -160,6 +170,34 @@ fn test_ml_dsa_epoch_key_is_used_for_blocks_and_chunks() {
     assert_eq!(validator.public_key(), &public_key);
     assert!(validator.staking_key_hash().is_some());
     assert!(validator.authorization().is_none());
+
+    let dir = env.shared_state.tempdir.path().join("prepared-keys");
+    std::fs::create_dir(&dir).unwrap();
+    env.node_mut(2).client_actor().client.config.validator_epoch_key_dir = Some(dir.clone());
+    env.node_mut(2).client_actor().client.config.chain_id = chain_id.clone();
+
+    // Renew in T+1 for T+3 without another Stake action.
+    let second_signer =
+        Arc::new(InMemoryValidatorSigner::from_random(rotating.clone(), KeyType::ED25519));
+    let second_key = second_signer.public_key();
+    let filename = near_primitives::validator_epoch_key::epoch_key_filename(
+        &chain_id,
+        rotating,
+        validator.staking_key_hash().unwrap(),
+        &target,
+    );
+    second_signer.write_to_file(&dir.join(filename)).unwrap();
+    let digest = EpochKeyAuthorization::signing_hash(&chain_id, rotating, &target, &second_key);
+    let renewal = ValidatorEpochKeyCommitment {
+        account_id: rotating.clone(),
+        public_key: second_key.clone(),
+        authorization: EpochKeyAuthorization {
+            staking_key: identity.public_key(),
+            next_epoch_id: target,
+            signature: identity.sign(digest.as_ref()),
+        },
+    };
+    env.node_mut(2).client_actor().client.submit_epoch_key(renewal).unwrap();
 
     let mut signed_block = false;
     let mut signed_chunk = false;
@@ -188,4 +226,21 @@ fn test_ml_dsa_epoch_key_is_used_for_blocks_and_chunks() {
         },
         Duration::seconds(100),
     );
+    let following = env.node(0).head().next_epoch_id;
+    let renewed = epoch_manager.get_validator_by_account_id(&following, rotating).unwrap();
+    assert_eq!(renewed.public_key(), &second_key);
+    assert_eq!(renewed.staking_key_hash(), validator.staking_key_hash());
+    // The node loads the prepared signer automatically at the boundary.
+    env.node_runner(0).run_until(
+        |node| {
+            let block = node.head_block();
+            block.header().epoch_id() == &following
+                && block.header().verify_block_producer(&second_key)
+        },
+        Duration::seconds(100),
+    );
+    // No renewal was submitted during T+2. Expire the enrollment even though
+    // the operator has kept the most recent private key.
+    let expired = env.node(0).head().next_epoch_id;
+    assert!(epoch_manager.get_validator_by_account_id(&expired, rotating).is_err());
 }

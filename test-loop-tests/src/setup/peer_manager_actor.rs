@@ -42,6 +42,7 @@ use near_primitives::hash::CryptoHash;
 use near_primitives::network::PeerId;
 use near_primitives::state_sync::{PartOrHeader, StateRequestAck, StateRequestAckBody};
 use near_primitives::types::{AccountId, ShardId};
+use near_primitives::validator_epoch_key::ValidatorEpochKeyCommitment;
 use parking_lot::{Mutex, MutexGuard};
 use rand::SeedableRng;
 use rand::seq::SliceRandom;
@@ -55,6 +56,7 @@ use std::sync::Arc;
 pub struct ClientSenderForTestLoopNetwork {
     pub block: AsyncSender<SpanWrapped<BlockResponse>, ()>,
     pub block_headers: AsyncSender<SpanWrapped<BlockHeadersResponse>, Result<(), ReasonForBan>>,
+    pub validator_epoch_key: AsyncSender<ValidatorEpochKeyCommitment, Result<(), String>>,
     pub block_approval: AsyncSender<SpanWrapped<BlockApproval>, ()>,
     pub epoch_sync_request: Sender<EpochSyncRequestMessage>,
     pub epoch_sync_response: Sender<EpochSyncResponseMessage>,
@@ -761,6 +763,15 @@ fn network_message_to_client_handler(
                         BlockApproval(approval_message.approval, PeerId::random()).span_wrap(),
                     );
                 drop(future);
+                HandlerResult::Handled(NetworkResponses::NoResponse)
+            }
+            NetworkRequests::ValidatorEpochKey(account, message) => {
+                drop(
+                    shared_state
+                        .senders_for_account(&outgoing, &account)
+                        .client_sender
+                        .send_async(message),
+                );
                 HandlerResult::Handled(NetworkResponses::NoResponse)
             }
             NetworkRequests::ForwardTx(account, transaction) => {

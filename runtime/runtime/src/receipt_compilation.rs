@@ -211,7 +211,6 @@ pub(crate) fn preflight_receipt_contracts(
             }
             // These actions do not change or use this receipt's executable contract.
             Action::Stake(_)
-            | Action::StakeV2(_)
             | Action::AddKey(_)
             | Action::DeleteKey(_)
             | Action::Delegate(_)
